@@ -82,7 +82,8 @@ class QQDashPlugin(WebApiMixin, Star):
             text = "".join(parts).strip() or event.get_message_str().strip()
             text = re.sub(r"\s+", " ", text)
             text = re.sub(r"^\[At:[^\]]+\]\s*", "", text)
-            text = re.sub(r"^@\S+\s*", "", text).strip()
+            text = re.sub(r"^@\S+\s*", "", text)
+            text = re.sub(r"^[/#／]+\s*", "", text).strip()
             if not text:
                 return
             commands = self._registered_commands()
