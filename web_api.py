@@ -13,10 +13,11 @@ from quart import jsonify, request
 
 from .core import store
 from .core.qq_api import QQBotAPI
-from .core.scan_login import extract_login_creds, parse_login_developers
+from .core.scan_login import QQScanLogin, extract_login_creds, parse_login_developers
 
 PLUGIN_NAME = "astrbot_plugin_qqdash"
 API = QQBotAPI()
+_WEB_LOGIN: dict[str, Any] = {}
 
 
 def _bot_apps(c: dict[str, Any]) -> list[dict[str, Any]]:
@@ -87,6 +88,8 @@ class WebApiMixin:
         prefix = f"/{PLUGIN_NAME}"
         routes: list[tuple[str, str, Callable, list[str]]] = [
             ("status", "登录状态", self.api_status, ["GET"]),
+            ("login/start", "WebUI 获取登录二维码", self.api_login_start, ["POST"]),
+            ("login/poll", "WebUI 轮询扫码状态", self.api_login_poll, ["GET"]),
             ("developers", "开发者主体列表", self.api_developers, ["GET"]),
             ("switch-developer", "切换开发者主体", self.api_switch_developer, ["POST"]),
             ("bots", "机器人列表", self.api_bots, ["GET"]),
@@ -101,6 +104,40 @@ class WebApiMixin:
     @staticmethod
     async def api_status():
         return jsonify({"success": True, "data": store.masked_status()})
+
+    @staticmethod
+    async def api_login_start():
+        """WebUI 内直接获取扫码登录二维码（只返回二维码图片，不返回凭证）。"""
+        login = QQScanLogin(auto_select=True)
+        res = await login.start()
+        if res.get("status") == "failed" or not res.get("qr_image"):
+            return jsonify({"success": False, "message": res.get("error") or "获取二维码失败"})
+        _WEB_LOGIN["client"] = login
+        return jsonify({"success": True, "data": {"qr_image": res["qr_image"]}})
+
+    @staticmethod
+    async def api_login_poll():
+        """轮询 WebUI 扫码状态；扫码成功后写入本地凭证。"""
+        login = _WEB_LOGIN.get("client")
+        if not login:
+            return jsonify({"success": False, "message": "没有进行中的登录，请先获取二维码"})
+        res = await login.poll()
+        status = res.get("status")
+        if status == "selecting":
+            # 与指令侧一致：静默选择第一个主体，不回显主体姓名/ID。
+            devs = res.get("developers") or []
+            first_id = str(devs[0].get("id") or "") if devs else ""
+            if first_id:
+                res = await login.select_developer(first_id)
+                status = res.get("status")
+        if status == "logged_in":
+            store.save_creds(res.get("creds") or {})
+            _WEB_LOGIN.pop("client", None)
+            return jsonify({"success": True, "data": {"status": "logged_in"}})
+        if status == "failed":
+            _WEB_LOGIN.pop("client", None)
+            return jsonify({"success": False, "message": res.get("error") or "登录失败"})
+        return jsonify({"success": True, "data": {"status": status or "waiting"}})
 
     @staticmethod
     async def api_developers():

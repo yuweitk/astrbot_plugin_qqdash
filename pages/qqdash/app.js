@@ -5,6 +5,7 @@ await bridge.ready();
 let currentSrc = "backend";
 let currentAppid = "";
 let currentBotName = "";
+let loginPollTimer = null;
 
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
@@ -27,6 +28,21 @@ function statusOf(r) {
     cur = cur.data;
   }
   return {};
+}
+
+async function postPlugin(endpoint, body) {
+  try {
+    const raw = await bridge.apiPost(endpoint, body);
+    const r = unwrap(raw);
+    if (Array.isArray(r)) return { success: true, data: r };
+    if (r && typeof r === "object") {
+      if (Object.prototype.hasOwnProperty.call(r, "success")) return r;
+      return { success: true, data: r };
+    }
+    return { success: false, message: "接口返回格式异常" };
+  } catch (e) {
+    return { success: false, message: e.message || String(e) };
+  }
 }
 
 async function getPlugin(endpoint, params) {
@@ -180,7 +196,9 @@ document.querySelectorAll(".tab").forEach(tab => {
 });
 
 $("btn-logout").addEventListener("click", async () => {
-  await bridge.apiPost("logout", {});
+  stopLoginPoll();
+  $("login-qr").hidden = true;
+  await postPlugin("logout", {});
   await loadStatus();
 });
 
@@ -188,7 +206,7 @@ $("btn-switch-dev").addEventListener("click", async () => {
   const index = Number($("dev-picker").value || 0);
   if (!index) { $("status").textContent = "请先选择主体序号"; return; }
   try {
-    const r = unwrap(await bridge.apiPost("switch-developer", { index }));
+    const r = await postPlugin("switch-developer", { index });
     if (!r.success) { $("status").textContent = r.message || "切换失败"; return; }
     await loadStatus();
     await loadBots();
@@ -196,10 +214,63 @@ $("btn-switch-dev").addEventListener("click", async () => {
   } catch (e) { $("status").textContent = "切换失败：" + e.message; }
 });
 
-$("btn-login").addEventListener("click", () => {
+function stopLoginPoll() {
+  if (loginPollTimer) {
+    clearInterval(loginPollTimer);
+    loginPollTimer = null;
+  }
+}
+
+async function pollWebLogin() {
+  const r = await getPlugin("login/poll");
+  if (!r.success) {
+    stopLoginPoll();
+    $("login-qr").hidden = true;
+    $("login-tip").textContent = "登录失败：" + (r.message || "二维码已失效，请重新获取");
+    return;
+  }
+  const status = (r.data && r.data.status) || r.status || "waiting";
+  if (status === "logged_in") {
+    stopLoginPoll();
+    $("login-qr").hidden = true;
+    $("login-tip").textContent = "登录成功，正在刷新状态…";
+    await loadStatus();
+    await loadBots();
+    await loadDevelopers();
+  } else if (status === "selecting") {
+    $("login-tip").textContent = "已扫码，正在选择开发者主体…";
+  } else if (status === "failed") {
+    stopLoginPoll();
+    $("login-qr").hidden = true;
+    $("login-tip").textContent = "登录失败，请重新获取二维码";
+  } else {
+    $("login-tip").textContent = "等待扫码…二维码 5 分钟内有效";
+  }
+}
+
+async function startWebLogin() {
+  stopLoginPoll();
   $("login-tip").hidden = false;
-  $("login-tip").innerHTML = "请在机器人私聊中发送 <code>q登录</code>，扫描机器人发来的二维码完成登录。凭证会自动保存到服务器本地。";
-});
+  $("login-tip").textContent = "正在获取二维码…";
+  $("login-qr").hidden = true;
+  $("login-qr").innerHTML = "";
+  const r = await postPlugin("login/start", {});
+  if (!r.success) {
+    $("login-tip").textContent = "获取二维码失败：" + (r.message || "未知错误");
+    return;
+  }
+  const img = (r.data && r.data.qr_image) || r.qr_image;
+  if (!img) {
+    $("login-tip").textContent = "获取二维码失败：接口没有返回图片";
+    return;
+  }
+  $("login-qr").hidden = false;
+  $("login-qr").innerHTML = `<img src="${esc(img)}" alt="QQ 开放平台登录二维码"><p>用手机 QQ 扫码，登录会自动完成</p>`;
+  $("login-tip").textContent = "等待扫码…二维码 5 分钟内有效";
+  loginPollTimer = setInterval(pollWebLogin, 2000);
+}
+
+$("btn-login").addEventListener("click", startWebLogin);
 
 $("btn-send-md").addEventListener("click", async () => {
   const content = $("md-content").value.trim();
