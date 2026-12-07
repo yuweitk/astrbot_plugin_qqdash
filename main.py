@@ -1,0 +1,777 @@
+"""QQDash — QQ 开放平台后台管理 + DAU 统计 + Markdown 调试插件。
+
+所有后台操作走 QQ 开放平台管理端 CGI，凭证由扫码登录获取后仅存本地，
+指令与 Web API 返回内容一律脱敏，聊天中绝不出现 ticket/skey 等凭证。
+        """
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import re
+import tempfile
+from datetime import datetime
+from typing import Any
+
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event.filter import EventMessageType
+from astrbot.api.event import MessageChain
+from astrbot.api.message_components import Image, Plain
+from astrbot.api.star import Context, Star
+
+from .core import store
+from .core.buttons import build_keyboard, group_buttons
+from .core.qq_api import QQBotAPI
+from .core.qmd import QQMarkdownSender, supports_markdown
+from .core.scan_login import QQScanLogin, extract_login_creds, parse_login_developers
+
+from .web_api import WebApiMixin
+
+PLUGIN_NAME = "astrbot_plugin_qqdash"
+
+API = QQBotAPI()
+
+
+class QQDashPlugin(WebApiMixin, Star):
+    def __init__(self, context: Context, config: AstrBotConfig | None = None):
+        super().__init__(context)
+        self.config = config or {}
+        self.md_sender = QQMarkdownSender()
+        self._login_clients: dict[str, QQScanLogin] = {}
+        self._register_web_apis()
+
+    # ── 工具 ──
+
+    def _track(self, event: AstrMessageEvent, name: str) -> None:
+        try:
+            store.track_command(name, str(event.get_sender_id()))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _mention(event: AstrMessageEvent) -> str:
+        try:
+            return f"<@{event.get_sender_id()}>"
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _creds() -> dict[str, Any]:
+        return store.load_creds()
+
+    @staticmethod
+    def _cred_args() -> dict[str, str]:
+        c = store.load_creds()
+        return {
+            "uin": c.get("uin", ""),
+            "quid": str(c.get("developerId") or c.get("developer_id_lite", "")),
+            "ticket": c.get("ticket") or c.get("qticket", ""),
+            "appid": str(c.get("appid") or c.get("bot_appid") or ""),
+        }
+
+    @staticmethod
+    def _v2_cookie(c: dict[str, Any]) -> str:
+        """按 Elaina 的方式拼接新版开放平台 Cookie。"""
+        q = str(c.get("developer_id_lite") or c.get("developerId") or "")
+        parts: list[str] = []
+        if c.get("uin"):
+            parts.append(f'quin={c["uin"]}')
+        if q:
+            parts += [f"quid={q}", f"developerId={q}", f"developer_id_lite={q}"]
+        for key, name in (
+            ("b_token", "b-token"),
+            ("qticket_lite", "qticket_lite"),
+            ("qticket", "qticket"),
+            ("skey", "skey"),
+            ("p_skey", "p_skey"),
+        ):
+            if c.get(key):
+                parts.append(f"{name}={c[key]}")
+        return "; ".join(parts)
+
+    async def _developers(self) -> list[dict[str, Any]]:
+        """读取可切换的开发者主体（仅本机映射，不回显姓名/ID）。"""
+        c = self._creds()
+        res = await API.v2_request(
+            "GET",
+            "/api/v3/login/bopen/developer_list",
+            cookie=self._v2_cookie(c),
+            skey=str(c.get("skey") or ""),
+        )
+        meta = res.get("res") if isinstance(res, dict) else {}
+        if isinstance(meta, dict) and meta.get("ret") not in (None, 0):
+            return []
+        return parse_login_developers(res if isinstance(res, dict) else {})
+
+    async def _switch_developer(self, developer_id: str) -> dict[str, Any]:
+        """切换开发者主体并更新本地凭证；切换后清空机器人绑定。"""
+        c = self._creds()
+        devs = await self._developers()
+        if developer_id not in {str(d.get("id") or "") for d in devs}:
+            return {"ok": False, "error": "主体序号不存在"}
+        res, cookies = await API.v2_switch_developer(
+            developer_id,
+            cookie=self._v2_cookie(c),
+            skey=str(c.get("skey") or ""),
+        )
+        ret = res.get("ret") if isinstance(res, dict) else -1
+        if ret not in (None, 0):
+            return {"ok": False, "error": str(res.get("msg") or "切换主体失败")}
+        c.update({k: v for k, v in extract_login_creds(cookies).items() if v})
+        c["developer_id_lite"] = developer_id
+        c["developerId"] = developer_id
+        if c.get("qticket"):
+            c["ticket"] = c["qticket"]
+        for key in ("appid", "app_id", "bot_appid", "bot_apps"):
+            c.pop(key, None)
+        store.save_creds(c)
+        return {"ok": True}
+
+    @staticmethod
+    def _bot_apps() -> list[dict[str, Any]]:
+        try:
+            raw = store.load_creds().get("bot_apps") or "[]"
+            apps = json.loads(raw) if isinstance(raw, str) else raw
+            return apps if isinstance(apps, list) else []
+        except (TypeError, ValueError):
+            return []
+
+    @staticmethod
+    def _save_bot_apps(apps: list[dict[str, Any]]) -> None:
+        c = store.load_creds()
+        c["bot_apps"] = json.dumps(apps, ensure_ascii=False)
+        store.save_creds(c)
+
+    @staticmethod
+    def _bot_name(appid: str) -> str:
+        appid = str(appid or "")
+        for a in QQDashPlugin._bot_apps():
+            if str(a.get("appid") or "") == appid:
+                return str(a.get("name") or "未命名")
+        return ""
+
+    async def _send_md(self, event: AstrMessageEvent, content: str, buttons: list[list[dict]] | None = None) -> None:
+        """QQ 官方走 markdown+按钮，其他平台退化为纯文本。"""
+        if supports_markdown(event):
+            kb = self._keyboard(buttons)
+            try:
+                await self.md_sender.send(event, content, kb)
+                return
+            except Exception as e:
+                logger.warning(f"[QQDash] markdown 发送失败，回退纯文本: {e}")
+        chain = [Plain(content)]
+        if buttons:
+            flat = [b for row in buttons for b in row]
+            chain.append(Plain("\n" + " | ".join(str(b.get("label", b.get("text", ""))) for b in flat)))
+        await event.send(MessageChain(chain))
+
+    @staticmethod
+    def _btn(text: str, callback: str, row: int = 1, style: str = "primary") -> dict[str, Any]:
+        """按钮定义（build_keyboard 格式）。点击后由框架发回 qqdash_action <callback>"""
+        return {
+            "label": text,
+            "id": callback.replace("qdash_", ""),
+            "row": row,
+            "style": style,
+            "action": "callback",
+            "value": callback,
+        }
+
+    def _keyboard(self, buttons: list[list[dict]] | None) -> dict[str, Any] | None:
+        if not buttons:
+            return None
+        return build_keyboard(buttons, callback_prefix="qdash")
+
+    async def _require_login(self, event: AstrMessageEvent) -> bool:
+        if store.creds_ready():
+            return True
+        await self._send_md(event, self._mention(event) + "\n❌ 尚未登录 QQ 开放平台\n请先发送 `q登录` 扫码", [[self._btn("扫码登录", "qdash_login", 1)]])
+        return False
+
+    # ── 登录 ──
+
+    @filter.command("q登录")
+    async def cmd_login(self, event: AstrMessageEvent):
+        self._track(event, "q登录")
+        """生成 QQ 开放平台扫码登录二维码"""
+        user_id = str(event.get_sender_id())
+        login = QQScanLogin(auto_select=True)
+        res = await login.start()
+        if res.get("status") == "failed" or not res.get("qr_image"):
+            await self._send_md(event, self._mention(event) + f"\n❌ 获取二维码失败：{res.get('error', '未知错误')}")
+            return
+        self._login_clients[user_id] = login
+        store.put_task(user_id, {"login_id": login.login_id, "created": asyncio.get_event_loop().time()})
+        # 二维码 base64 落临时文件发图（只含二维码，不含凭证）
+        raw = res["qr_image"].split(",")[-1]
+        png = base64.b64decode(raw)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        with os.fdopen(fd, "wb") as f:
+            f.write(png)
+        await event.send(MessageChain([
+            Plain(self._mention(event) + "\n请用手机 QQ 扫描二维码登录 QQ 开放平台\n（二维码 5 分钟内有效）"),
+            Image.fromFileSystem(path),
+        ]))
+        os.unlink(path)
+
+    @filter.command("QQ开放平台")
+    async def cmd_openplatform(self, event: AstrMessageEvent):
+        self._track(event, "QQ开放平台")
+        s = store.masked_status()
+        head = self._mention(event) + "\n🛠️ **QQ 开放平台控制台**\n> 点按钮即可操作，带参数的按提示发指令"
+        if s.get("logged_in"):
+            head += f"\n✅ 已登录 · 当前绑定：{s.get('appid') or '未绑定'}"
+        else:
+            head += "\n🔓 未登录，先点「扫码登录」"
+        buttons = [
+            [
+                self._btn("扫码登录", "qdash_login", 1),
+                self._btn("登录状态", "qdash_status", 1),
+                self._btn("主体列表", "qdash_developers", 1),
+            ],
+            [
+                self._btn("切换主体", "qdash_switch_dev_tip", 1),
+                self._btn("机器人", "qdash_bots", 1),
+                self._btn("切机器人", "qdash_switch_bot_tip", 1),
+            ],
+            [
+                self._btn("后台DAU", "qdash_dau", 1),
+                self._btn("30天", "qdash_dau30", 1),
+                self._btn("本地DAU", "qdash_localdau", 1),
+            ],
+            [
+                self._btn("DAU对比", "qdash_compare", 1),
+                self._btn("统计", "qdash_usage", 1),
+                self._btn("MD测试", "qdash_md_tip", 1),
+            ],
+            [
+                self._btn("确认登录", "qdash_confirm_tip", 1),
+                self._btn("登出", "qdash_logout", 1),
+            ],
+        ]
+        await self._send_md(event, head, buttons)
+
+    @filter.command("qq开放平台")
+    async def cmd_openplatform_lower(self, event: AstrMessageEvent):
+        await self.cmd_openplatform(event)
+
+    @filter.command("q状态")
+    async def cmd_status(self, event: AstrMessageEvent):
+        self._track(event, "q状态")
+        s = store.masked_status()
+        if not s.get("logged_in"):
+            text = self._mention(event) + "\n🔓 未登录\n发送 `q登录` 扫码"
+            buttons = [[self._btn("扫码登录", "qdash_login", 1)]]
+        else:
+            text = (
+                self._mention(event) + "\n✅ 已登录 QQ 开放平台\n"
+                f"UIN：{s['uin']}\n开发者：{s['developer_id']}\n"
+                f"绑定 AppID：{s['appid'] or '未绑定'}\n登录时间：{s['saved_at']}"
+            )
+            buttons = [[
+                self._btn("机器人列表", "qdash_bots", 1),
+                self._btn("后台DAU", "qdash_dau", 1),
+                self._btn("刷新登录", "qdash_login", 2),
+            ]]
+        await self._send_md(event, text, buttons)
+
+    @filter.command("q主体列表")
+    async def cmd_developer_list(self, event: AstrMessageEvent):
+        self._track(event, "q主体列表")
+        if not store.creds_ready():
+            await self._send_md(event, self._mention(event) + "\n❌ 尚未登录，请先 `q登录`")
+            return
+        devs = await self._developers()
+        if not devs:
+            await self._send_md(event, self._mention(event) + "\n❌ 获取主体列表失败，请重新登录")
+            return
+        c = self._creds()
+        current = str(c.get("developerId") or c.get("developer_id_lite") or "")
+        lines = [self._mention(event) + "\n📋 开发者主体（仅显示本机序号）"]
+        for i, d in enumerate(devs, 1):
+            mark = " ✅当前" if str(d.get("id") or "") == current else ""
+            lines.append(f"- {i}. 主体{i}{mark}")
+        lines.append("\n切换：`q切换主体 <序号>`")
+        await self._send_md(event, "\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("q切换主体")
+    async def cmd_switch_developer(self, event: AstrMessageEvent):
+        self._track(event, "q切换主体")
+        if not store.creds_ready():
+            await self._send_md(event, self._mention(event) + "\n❌ 尚未登录，请先 `q登录`")
+            return
+        arg = event.message_str.strip().replace("q切换主体", "").strip()
+        if not arg.isdigit():
+            await self._send_md(event, self._mention(event) + "\n用法：`q切换主体 <序号>`，先发 `q主体列表` 查看")
+            return
+        devs = await self._developers()
+        idx = int(arg) - 1
+        if not (0 <= idx < len(devs)):
+            await self._send_md(event, self._mention(event) + "\n❌ 主体序号不存在")
+            return
+        res = await self._switch_developer(str(devs[idx].get("id") or ""))
+        if not res.get("ok"):
+            await self._send_md(event, self._mention(event) + f"\n❌ {res.get('error', '切换失败')}")
+            return
+        await self._send_md(
+            event,
+            self._mention(event) + f"\n✅ 已切换到主体{idx + 1}（本机映射，不显示名称/ID）\n机器人绑定已清空，请重新发送 `q机器人`",
+            [[self._btn("机器人列表", "qdash_bots", 1)]],
+        )
+
+    @filter.command("q确认登录")
+    async def cmd_confirm_login(self, event: AstrMessageEvent):
+        self._track(event, "q确认登录")
+        """扫码后确认登录（支持序号，但不回显主体姓名/ID）"""
+        user_id = str(event.get_sender_id())
+        login = self._login_clients.get(user_id)
+        if not login:
+            await self._send_md(event, self._mention(event) + "\n❌ 没有进行中的登录，请先 `q登录`")
+            return
+        arg = event.message_str.strip().replace("q确认登录", "").strip()
+        if arg:
+            # 允许用序号选择主体；序号只在本机映射，绝不回显主体姓名/ID。
+            if arg.isdigit() and getattr(login, "developers", None):
+                idx = int(arg) - 1
+                if 0 <= idx < len(login.developers):
+                    arg = str(login.developers[idx].get("id") or "")
+                else:
+                    await self._send_md(event, self._mention(event) + "\n❌ 主体序号不存在")
+                    return
+            res = await login.select_developer(arg)
+        else:
+            res = await login.poll()
+        status = res.get("status")
+        if status == "selecting":
+            # 隐私优先：不再展示主体姓名/ID，静默选择第一个主体。
+            devs = res.get("developers") or []
+            first_id = str(devs[0].get("id") or "") if devs else ""
+            if first_id:
+                res = await login.select_developer(first_id)
+                status = res.get("status")
+        if status == "logged_in":
+            store.save_creds(res.get("creds") or {})
+            self._login_clients.pop(user_id, None)
+            store.pop_task(user_id)
+            await self._send_md(event, self._mention(event) + "\n✅ 登录成功，凭证已保存在服务器本地", [[self._btn("查看机器人", "qdash_bots", 1)]])
+        elif status == "failed":
+            self._login_clients.pop(user_id, None)
+            await self._send_md(event, self._mention(event) + f"\n❌ 登录失败：{res.get('error', '未知错误')}")
+        else:
+            await self._send_md(event, self._mention(event) + "\n⏳ 等待扫码确认中，请扫码后重试")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("q登出")
+    async def cmd_logout(self, event: AstrMessageEvent):
+        self._track(event, "q登出")
+        store.clear_creds()
+        self._login_clients.clear()
+        await self._send_md(event, self._mention(event) + "\n✅ 已清除本地登录凭证")
+
+    # ── 后台数据 ──
+
+    async def _fetch_bot_data(self, days: int, appid: str | None = None) -> dict[str, Any]:
+        cred = self._cred_args()
+        if appid:
+            cred["appid"] = str(appid)
+        if not cred.get("appid"):
+            # 未先点「查看机器人」时，自动补一次 AppID，避免 DAU 因空参数失败。
+            bots = await API.get_bot_list(uin=cred["uin"], quid=cred["quid"], ticket=cred["ticket"])
+            payload = bots.get("data") if isinstance(bots.get("data"), dict) else {}
+            for a in payload.get("apps") or []:
+                appid = str(a.get("app_id") or a.get("appId") or a.get("appid") or a.get("bot_appid") or "")
+                if appid:
+                    cred["appid"] = appid
+                    saved = store.load_creds()
+                    saved["appid"] = appid
+                    store.save_creds(saved)
+                    break
+        d1, d2, d3 = await asyncio.gather(
+            API.get_bot_data(**cred, data_type=1),
+            API.get_bot_data(**cred, data_type=2),
+            API.get_bot_data(**cred, data_type=3),
+        )
+        msg = d1.get("data", {}).get("msg_data", [])
+        grp = d2.get("data", {}).get("group_data", [])
+        fri = d3.get("data", {}).get("friend_data", [])
+        n = min(len(msg), len(grp), len(fri), days)
+        rows = []
+        for i in range(n - 1, -1, -1):
+            m, g, f = msg[i], grp[i], fri[i]
+            rows.append({
+                "date": str(m.get("报告日期", "")),
+                "dau": m.get("上行消息人数", "0"),
+                "up_msgs": m.get("上行消息量", "0"),
+                "down_msgs": m.get("下行消息量", "0"),
+                "total_msgs": m.get("总消息量", "0"),
+                "groups": g.get("现有群组", "0"),
+                "used_groups": g.get("已使用群组", "0"),
+                "friends": f.get("现有好友数", "0"),
+                "used_friends": f.get("已使用好友数", "0"),
+            })
+        return {"rows": rows, "error": next((x.get("msg") for x in (d1, d2, d3) if x.get("retcode", 0) != 0), None)}
+
+    @filter.command("q机器人")
+    async def cmd_bots(self, event: AstrMessageEvent):
+        self._track(event, "q机器人")
+        if not await self._require_login(event):
+            return
+        cred = self._cred_args()
+        res = await API.get_bot_list(uin=cred["uin"], quid=cred["quid"], ticket=cred["ticket"])
+        payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+        apps = payload.get("apps") or payload.get("app_list") or payload.get("list") or []
+        if res.get("code") not in (0, None):
+            await self._send_md(event, self._mention(event) + "\n❌ 获取机器人列表失败，登录态可能已失效，请重新 `q登录`")
+            return
+        if not apps:
+            # 新主体在旧通道可能查不到机器人，按 Elaina 的方式补一次 v2 列表。
+            saved = store.load_creds()
+            v2 = await API.v2_request(
+                "POST",
+                "/cgi-bin/v2/info/list_bots",
+                cookie=self._v2_cookie(saved),
+                skey=str(saved.get("skey") or ""),
+                data={
+                    "developer_id": cred["quid"],
+                    "filter": {"create_remain": 1, "online_state": 1, "page_limit": 100},
+                },
+            )
+            data = v2.get("data") if isinstance(v2.get("data"), dict) else {}
+            bots = data.get("bots") or []
+            apps = [
+                {
+                    "app_id": b.get("bot_appid") or "",
+                    "app_name": b.get("bot_name") or "未命名",
+                    "status": "在线" if ((b.get("online_state") or {}).get("online_state") == 1) else "离线",
+                }
+                for b in bots
+            ]
+        if not apps:
+            await self._send_md(event, self._mention(event) + "\n❌ 当前开发者主体下没有机器人，不是登录失效\n请确认是否切错主体；可用 `q主体列表` 查看，再 `q切换主体 <序号>` 切回")
+            return
+        lines = [self._mention(event) + f"\n🤖 开放平台机器人（共 {len(apps)} 个）"]
+        saved = store.load_creds()
+        saved_appid = str(saved.get("appid") or "")
+        first_appid = ""
+        bot_apps: list[dict[str, Any]] = []
+        buttons: list[dict[str, Any]] = []
+        for idx, a in enumerate(apps[:20], 1):
+            appid = str(a.get("app_id") or a.get("appId") or a.get("appid") or a.get("bot_appid") or "")
+            name = str(a.get("app_name") or a.get("appName") or a.get("name") or a.get("bot_name") or "未命名")
+            status = a.get("bot_status") or a.get("status") or a.get("statusDesc") or ""
+            if appid and not first_appid:
+                first_appid = appid
+            bot_apps.append({"appid": appid, "name": name, "status": str(status)})
+            mark = " ✅当前" if appid and appid == saved_appid else ""
+            suffix = f" · {status}" if status else ""
+            lines.append(f"- {idx}. **{name}** `{appid}`{suffix}{mark}")
+            buttons.append(self._btn(
+                f"{idx}. DAU·{name[:6]}",
+                f"qdash_bot_{idx}",
+                row=idx,
+                style="primary" if appid and appid == saved_appid else "default",
+            ))
+        self._save_bot_apps(bot_apps)
+        if first_appid and not saved_appid:
+            saved["appid"] = first_appid
+            store.save_creds(saved)
+        await self._send_md(event, "\n".join(lines), buttons)
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("q切换机器人")
+    async def cmd_switch_bot(self, event: AstrMessageEvent):
+        self._track(event, "q切换机器人")
+        """q切换机器人 <序号> — 切换 DAU 查询的机器人"""
+        arg = event.message_str.strip().replace("q切换机器人", "").strip()
+        apps = self._bot_apps()
+        if not apps:
+            await self._send_md(event, self._mention(event) + "\n❌ 请先发 `q机器人` 获取列表")
+            return
+        try:
+            idx = int(arg) - 1
+        except ValueError:
+            await self._send_md(event, self._mention(event) + "\n❌ 用法：`q切换机器人 <序号>`")
+            return
+        if not (0 <= idx < len(apps)):
+            await self._send_md(event, self._mention(event) + f"\n❌ 序号需在 1~{len(apps)} 之间")
+            return
+        appid = str(apps[idx].get("appid") or "")
+        name = str(apps[idx].get("name") or "未命名")
+        if not appid:
+            await self._send_md(event, self._mention(event) + "\n❌ 该机器人没有 AppID")
+            return
+        saved = store.load_creds()
+        saved["appid"] = appid
+        store.save_creds(saved)
+        await self._send_md(
+            event,
+            self._mention(event) + f"\n✅ 已切换到 **{name}**\n> 现在查询 DAU 会用这个机器人",
+            [[self._btn("查看DAU", "qdash_dau", 1)]],
+        )
+
+    @filter.command("q数据")
+    async def cmd_botdata(self, event: AstrMessageEvent, days: int | None = None, appid: str | None = None, page: int = 1):
+        self._track(event, "q数据")
+        """q数据 [天数] [序号] — 后台报表 DAU（默认 7 天）"""
+        if not await self._require_login(event):
+            return
+        arg = event.message_str.strip().replace("q数据", "").strip()
+        tokens = arg.split()
+        if appid is None and len(tokens) >= 2 and tokens[1].isdigit():
+            apps = self._bot_apps()
+            idx = int(tokens[1]) - 1
+            if 0 <= idx < len(apps):
+                appid = str(apps[idx].get("appid") or "")
+                if appid:
+                    saved = store.load_creds()
+                    saved["appid"] = appid
+                    store.save_creds(saved)
+        raw_days = tokens[0] if tokens else ""
+        try:
+            days = days or (max(1, min(30, int(raw_days))) if raw_days else 7)
+        except ValueError:
+            days = 7
+        data = await self._fetch_bot_data(days, appid=appid)
+        if data["error"] or not data["rows"]:
+            await self._send_md(event, self._mention(event) + "\n❌ 后台数据获取失败，登录态可能已失效，请重新 `q登录`")
+            return
+        rows = data["rows"]
+        all_show = rows[-days:]
+        page_size = 7
+        total_pages = max(1, (len(all_show) + page_size - 1) // page_size)
+        try:
+            page = max(1, min(int(page or 1), total_pages))
+        except (TypeError, ValueError):
+            page = 1
+        show = all_show[(page - 1) * page_size: page * page_size]
+        current_appid = self._cred_args().get("appid") or ""
+        label = self._bot_name(current_appid) or "当前机器人"
+        page_note = f" · 第 {page}/{total_pages} 页" if total_pages > 1 else ""
+        lines = [self._mention(event) + f"\n📊 **后台报表 DAU · {label}**\n> 来源：QQ 开放平台运营数据，近 {len(all_show)} 天{page_note}"]
+        for r in show:
+            lines.append(f"- `{r['date']}` 上行人数 **{r['dau']}** · 消息 {r['total_msgs']} · 群 {r['groups']}")
+        if len(rows) > 1:
+            try:
+                a, b = int(rows[-2]["dau"]), int(rows[-1]["dau"])
+                delta = b - a
+                pct = delta / a * 100 if a else 0
+                lines.append(f"\n📈 最新 DAU 较前日：{'↑' if delta >= 0 else '↓'} {abs(delta)}（{pct:+.1f}%）")
+            except (ValueError, ZeroDivisionError):
+                pass
+        buttons = [
+            [
+                self._btn("🔄 刷新", "qdash_dau", 1),
+                self._btn("📅 30天", "qdash_dau30", 1),
+            ],
+            [
+                self._btn("📊 本地DAU", "qdash_localdau", 2),
+            ],
+        ]
+        if total_pages > 1:
+            nav: list[dict[str, Any]] = []
+            if page > 1:
+                nav.append(self._btn("上一页", f"qdash_dau_page_{days}_{page - 1}", 3))
+            if page < total_pages:
+                nav.append(self._btn("下一页", f"qdash_dau_page_{days}_{page + 1}", 3))
+            nav.append(self._btn("7天", "qdash_dau", 3))
+            buttons.append(nav)
+        await self._send_md(event, "\n".join(lines), buttons)
+
+    @filter.command("q本地dau")
+    async def cmd_localdau(self, event: AstrMessageEvent):
+        self._track(event, "q本地dau")
+        """q本地dau [天数] — 本机消息事件统计的 DAU"""
+        arg = event.message_str.strip().replace("q本地dau", "").strip()
+        try:
+            days = max(1, min(90, int(arg))) if arg else 7
+        except ValueError:
+            days = 7
+        rows = store.local_dau(days)
+        lines = [self._mention(event) + f"\n📊 **本地统计 DAU**（来源：本插件消息事件计数，近 {len(rows)} 天）"]
+        for r in rows[-7:]:
+            lines.append(f"- `{r['date']}` 活跃用户 **{r['dau']}** · 活跃群 {r['groups']} · 消息 {r['messages']}")
+        await self._send_md(event, "\n".join(lines), [[
+            self._btn("📊 后台DAU", "qdash_dau", 1),
+            self._btn("🔄 刷新", "qdash_localdau", 2),
+        ]])
+
+    @filter.command("q对比")
+    async def cmd_compare(self, event: AstrMessageEvent):
+        self._track(event, "q对比")
+        """同时展示后台与本地 DAU，明确标注来源"""
+        if not await self._require_login(event):
+            return
+        backend = await self._fetch_bot_data(7)
+        local = store.local_dau(7)
+        current_appid = self._cred_args().get("appid") or ""
+        label = self._bot_name(current_appid) or "当前机器人"
+        lines = [self._mention(event) + "\n📊 **DAU 双口径对比**"]
+        lines.append(f"\n【来源 A：QQ 开放平台运营数据 · {label}】")
+        for r in backend["rows"][-5:]:
+            lines.append(f"- `{r['date']}` 上行人数 {r['dau']}")
+        lines.append("\n【来源 B：本插件本地消息事件统计】")
+        for r in local[-5:]:
+            lines.append(f"- `{r['date']}` 活跃用户 {r['dau']}")
+        await self._send_md(event, "\n".join(lines))
+
+    # ── Markdown 调试（类似 ElainaBot dm） ──
+
+    @filter.command("qmd")
+    async def cmd_md(self, event: AstrMessageEvent):
+        self._track(event, "qmd")
+        """qmd <内容> — 原样发送一段 markdown/按钮语法，测试机器人返回效果"""
+        content = re.sub(r"^qmd\s*", "", event.message_str, flags=re.S).strip()
+        if not content:
+            await self._send_md(event, self._mention(event) + "\n❌ 用法：`qmd <markdown 内容>`\n按钮语法：`按钮[文字,数据,类型,回车,样式]`")
+            return
+        for old, new in [("\\n", "\n"), ("\\t", "\t"), ("\\r", "\r"), ("\\\\", "\\")]:
+            content = content.replace(old, new)
+        buttons = None
+        matches = list(re.finditer(r"按钮\s*\[([^\]]+)\]", content))
+        if matches:
+            content = content[:matches[0].start()].strip()
+            kb_rows: list[list[dict[str, Any]]] = []
+            style_keys = {0: "default", 1: "success", 3: "danger", 4: "primary"}
+
+            def make_button(item: str, row_idx: int, pos: int) -> dict[str, Any] | None:
+                parts = [p.strip() for p in item.split(",")]
+                if len(parts) < 2:
+                    return None
+                try:
+                    btype = int(parts[2]) if len(parts) > 2 else 2
+                except ValueError:
+                    btype = 2
+                try:
+                    style_num = int(parts[4]) if len(parts) > 4 else 1
+                except ValueError:
+                    style_num = 1
+                return {
+                    "label": parts[0],
+                    "id": f"qmd_{row_idx}_{pos}",
+                    "row": row_idx,
+                    "action": "command" if btype == 2 else "callback",
+                    "value": parts[1],
+                    "style": style_keys.get(style_num, "success"),
+                }
+
+            for m in matches:
+                raw = m.group(1).strip()
+                row_idx = len(kb_rows)
+                grouped = re.findall(r"\(([^)]+)\)", raw)
+                candidates = grouped if grouped else [raw]
+                row = []
+                for pos, item in enumerate(candidates):
+                    btn = make_button(item, row_idx, pos)
+                    if btn:
+                        row.append(btn)
+                if row:
+                    kb_rows.append(row)
+            buttons = kb_rows or None
+        text = self._mention(event) + "\n" + content
+        if supports_markdown(event) and buttons:
+            try:
+                await self.md_sender.send(event, text, self._keyboard(buttons))
+                return
+            except Exception as e:
+                logger.warning(f"[QQDash] qmd 按钮发送失败: {e}")
+        await event.send(MessageChain([Plain(text)]))
+
+    @filter.command("q统计")
+    async def cmd_usage(self, event: AstrMessageEvent):
+        """q统计 — 查看指令与功能使用次数"""
+        self._track(event, "q统计")
+        stats = store.usage_stats(7)
+        lines = [self._mention(event) + f"\n📈 **功能使用统计**（累计 {stats['total']} 次）"]
+        for item in stats["ranking"][:12]:
+            lines.append(f"- `{item['command']}` 共 **{item['total']}** 次 · 今日 {item['today']} · {item['users']} 人")
+        if not stats["ranking"]:
+            lines.append("- 暂无记录")
+        await self._send_md(event, "\n".join(lines), [[self._btn("后台DAU", "qdash_dau", 1)]])
+
+    # ── 消息监听：本地 DAU 计数 ──
+
+    @filter.event_message_type(EventMessageType.GROUP_MESSAGE | EventMessageType.PRIVATE_MESSAGE)
+    async def on_message(self, event: AstrMessageEvent):
+        if getattr(event, "event_kind", "message") != "message":
+            return
+        if not event.message_obj:
+            return
+        try:
+            sender = str(event.get_sender_id())
+            gid = str(event.message_obj.group_id or "")
+            store.record_message(sender, gid)
+        except Exception:
+            pass
+
+    # ── 按钮回调 ──
+
+    @filter.button_action()
+    async def on_action(self, event: AstrMessageEvent):
+        """接收本插件按钮点击"""
+        interaction = event.get_button_interaction()
+        if interaction is None:
+            return
+        if not interaction.action_id.startswith("qdash_"):
+            return
+        event.stop_event()
+        data = interaction.data or {}
+        action = str(data.get("c") or "").strip()
+        self._track(event, f"按钮:{action or 'unknown'}")
+        if action.startswith("qdash_bot_"):
+            if not event.is_admin():
+                await self._send_md(event, self._mention(event) + "\n❌ 切换机器人只有主人能点，查询按钮可以用")
+                return
+            try:
+                idx = int(action.split("_", 2)[2]) - 1
+            except (IndexError, ValueError):
+                idx = -1
+            apps = self._bot_apps()
+            if not (0 <= idx < len(apps)):
+                await self._send_md(event, self._mention(event) + "\n❌ 机器人序号已失效，请重新 `q机器人`")
+                return
+            appid = str(apps[idx].get("appid") or "")
+            if not appid:
+                await self._send_md(event, self._mention(event) + "\n❌ 该机器人没有 AppID")
+                return
+            saved = store.load_creds()
+            saved["appid"] = appid
+            store.save_creds(saved)
+            await self.cmd_botdata(event, days=7, appid=appid)
+            return
+        m = re.fullmatch(r"qdash_dau_page_(\d+)_(\d+)", action)
+        if m:
+            await self.cmd_botdata(event, days=int(m.group(1)), page=int(m.group(2)))
+            return
+        if action == "qdash_dau30":
+            await self.cmd_botdata(event, days=30, page=1)
+            return
+        admin_only = {"qdash_logout", "qdash_switch_dev_tip", "qdash_switch_bot_tip"}
+        if action in admin_only and not event.is_admin():
+            await self._send_md(event, self._mention(event) + "\n❌ 这个操作只有主人能点，查询按钮可以用")
+            return
+        fn = {
+            "qdash_login": self.cmd_login,
+            "qdash_status": self.cmd_status,
+            "qdash_developers": self.cmd_developer_list,
+            "qdash_bots": self.cmd_bots,
+            "qdash_dau": self.cmd_botdata,
+            "qdash_localdau": self.cmd_localdau,
+            "qdash_compare": self.cmd_compare,
+            "qdash_usage": self.cmd_usage,
+            "qdash_logout": self.cmd_logout,
+        }.get(action)
+        if fn:
+            await fn(event)
+            return
+        tips = {
+            "qdash_switch_dev_tip": "切换主体：先发 `q主体列表` 看序号，再发 `q切换主体 <序号>`",
+            "qdash_switch_bot_tip": "切换机器人：先发 `q机器人` 看序号，再发 `q切换机器人 <序号>`；也可以直接点列表里的 DAU 按钮",
+            "qdash_confirm_tip": "扫码后发 `q确认登录` 完成登录",
+            "qdash_md_tip": "Markdown 测试：发 `qmd <内容>`，例如 `qmd **加粗**`",
+        }
+        tip = tips.get(action)
+        if tip:
+            await self._send_md(event, self._mention(event) + "\n" + tip)

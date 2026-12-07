@@ -1,0 +1,12 @@
+name: astrbot_plugin_qqdash
+display_name: QQ 开放平台控制台
+desc: 扫码登录 QQ 开放平台，指令/WebUI 查看后台机器人数据与双口径 DAU，测试 Markdown 消息渲染。
+version: v1.0.0
+author: yuweitk
+repo: https://github.com/yuweitk/astrbot_plugin_qqdash
+astrbot_version: ">=4.16,<5"
+views:
+  - name: qqdash
+    target: plugin_page
+    title: QQ 开放平台控制台
+    description: 扫码登录 QQ 开放平台，查看后台数据、双口径 DAU、使用统计与 Markdown 调试。

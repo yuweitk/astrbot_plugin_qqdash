@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>QQ 开放平台控制台</title>
+  <link rel="stylesheet" href="./style.css?v=20261207g" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>QQ 开放平台控制台</h1>
+        <p class="sub">QQDash · 后台数据 / DAU 统计 / Markdown 调试</p>
+      </div>
+      <span id="badge" class="badge off">未登录</span>
+    </header>
+
+    <section class="card" id="login-card">
+      <h2>登录状态</h2>
+      <div id="status" class="status">加载中…</div>
+      <div class="row">
+        <button id="btn-refresh-status" class="ghost">刷新登录状态</button>
+        <span class="hint">扫码后点这里，或等待自动同步</span>
+      </div>
+      <div class="row">
+        <label>开发者主体 <select id="dev-picker"><option value="">加载中…</option></select></label>
+        <button id="btn-switch-dev" class="ghost">切换主体</button>
+        <span class="hint">仅显示本机序号，不显示姓名/ID</span>
+      </div>
+      <div class="row">
+        <button id="btn-login" class="primary">扫码登录</button>
+        <button id="btn-logout" class="ghost">清除登录</button>
+        <span class="hint">凭证仅存服务器本地 · 扫码在 QQ 开放平台官方页面完成</span>
+      </div>
+      <div id="login-tip" class="tip" hidden></div>
+    </section>
+
+    <section class="card">
+      <h2>机器人列表 <small>来源：QQ 开放平台</small></h2>
+      <div id="bots" class="list">—</div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>DAU 趋势</h2>
+        <div class="tabs">
+          <button class="tab active" data-src="backend">后台报表</button>
+          <button class="tab" data-src="local">本地统计</button>
+        </div>
+      </div>
+      <p class="src-note" id="src-note">来源：QQ 开放平台运营数据（上行消息人数）</p>
+      <div class="row compact">
+        <label>机器人 <select id="bot-picker"><option value="">加载中…</option></select></label>
+        <label>天数 <select id="days"><option>7</option><option>14</option><option>30</option></select></label>
+        <button id="btn-refresh" class="primary">刷新</button>
+      </div>
+      <div id="chart" class="chart"></div>
+      <table id="dau-table"><thead></thead><tbody></tbody></table>
+    </section>
+
+    <section class="card">
+      <h2>功能使用统计 <small>指令 / 按钮调用次数</small></h2>
+      <div id="usage" class="usage">加载中…</div>
+    </section>
+
+    <section class="card">
+      <h2>Markdown 实测 <small>发送一段 MD，查看机器人返回效果</small></h2>
+      <textarea id="md-content" rows="5" placeholder="输入 markdown 内容，例如：&#10;**标题**&#10;- 列表项&#10;&#10;按钮语法：按钮[点我,qdash_dau,2,true,1]"></textarea>
+      <div class="row">
+        <button id="btn-send-md" class="primary">通过机器人发送</button>
+        <span class="hint">指令等价：`qmd &lt;内容&gt;`</span>
+      </div>
+      <div id="md-result" class="result"></div>
+    </section>
+
+    <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
+  </div>
+  <script type="module" src="./app.js?v=20261207g"></script>
+</body>
+</html>
