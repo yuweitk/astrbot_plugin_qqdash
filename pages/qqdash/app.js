@@ -174,10 +174,90 @@ async function loadUsage() {
   } catch (e) { $("usage").textContent = "加载失败：" + e.message; }
 }
 
+let bcTargets = { users: 0, groups: 0 };
+
+function inlineMd(text) {
+  return esc(text)
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+function renderMarkdownPreview(src) {
+  const lines = String(src || "").split("\n");
+  const out = [];
+  let inList = false;
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    const list = line.match(/^\s*[-*]\s+(.*)$/);
+    if (list) {
+      if (!inList) { out.push("<ul>"); inList = true; }
+      out.push(`<li>${inlineMd(list[1])}</li>`);
+      continue;
+    }
+    if (inList) { out.push("</ul>"); inList = false; }
+    if (/^###\s+/.test(line)) { out.push(`<h3>${inlineMd(line.replace(/^###\s+/, ""))}</h3>`); continue; }
+    if (/^##\s+/.test(line)) { out.push(`<h2>${inlineMd(line.replace(/^##\s+/, ""))}</h2>`); continue; }
+    if (/^#\s+/.test(line)) { out.push(`<h1>${inlineMd(line.replace(/^#\s+/, ""))}</h1>`); continue; }
+    if (/^>\s?/.test(line)) { out.push(`<blockquote>${inlineMd(line.replace(/^>\s?/, ""))}</blockquote>`); continue; }
+    if (!line) { out.push("<br>"); continue; }
+    out.push(`<p>${inlineMd(line)}</p>`);
+  }
+  if (inList) out.push("</ul>");
+  return out.join("");
+}
+
+async function loadBroadcastTargets() {
+  const r = await getPlugin("broadcast/targets");
+  if (!r.success) {
+    $("bc-targets").textContent = "读取广播目标失败：" + (r.message || "未知错误");
+    return;
+  }
+  bcTargets = r.data || {};
+  $("bc-targets").textContent = `可发送：${bcTargets.users || 0} 个私聊用户 / ${bcTargets.groups || 0} 个群（仅已记录会话）`;
+}
+
+function broadcastSelection() {
+  const users = $("bc-users").checked ? (bcTargets.users || 0) : 0;
+  const groups = $("bc-groups").checked ? (bcTargets.groups || 0) : 0;
+  return { users, groups, total: users + groups };
+}
+
+function previewBroadcast() {
+  const content = $("bc-content").value;
+  $("bc-count").textContent = `${content.length} 字`;
+  $("bc-preview").innerHTML = content.trim()
+    ? `<div class="md-preview">${renderMarkdownPreview(content)}</div>`
+    : "暂无内容";
+}
+
+async function sendBroadcast() {
+  const content = $("bc-content").value;
+  if (!content.trim()) { $("bc-result").textContent = "请先输入广播内容"; return; }
+  const sel = broadcastSelection();
+  if (!sel.total) { $("bc-result").textContent = "当前没有可发送的已知会话"; return; }
+  if (!confirm(`确认广播给 ${sel.users} 个私聊用户、${sel.groups} 个群？`)) return;
+  $("bc-result").textContent = "发送中…";
+  const r = await postPlugin("broadcast/send", {
+    content,
+    users: $("bc-users").checked,
+    groups: $("bc-groups").checked,
+    confirm: true,
+  });
+  if (!r.success) { $("bc-result").textContent = "广播失败：" + (r.message || "未知错误"); return; }
+  const d = r.data || {};
+  const errors = (d.errors || []).length ? `<br><small>${esc(d.errors.join("；"))}</small>` : "";
+  $("bc-result").innerHTML = `✅ 已发送 <b>${d.sent || 0}</b> / ${d.total || 0}，失败 ${d.failed || 0}${errors}`;
+}
+
 $("btn-refresh-status").addEventListener("click", async () => {
   $("status").textContent = "同步中…";
   await loadStatus();
 });
+$("btn-bc-preview").addEventListener("click", previewBroadcast);
+$("bc-content").addEventListener("input", previewBroadcast);
+$("btn-bc-send").addEventListener("click", sendBroadcast);
+$("bc-users").addEventListener("change", previewBroadcast);
+$("bc-groups").addEventListener("change", previewBroadcast);
 $("btn-refresh").addEventListener("click", () => { loadDau(); loadUsage(); });
 $("days").addEventListener("change", loadDau);
 $("bot-picker").addEventListener("change", (e) => {
@@ -282,6 +362,8 @@ $("btn-send-md").addEventListener("click", async () => {
 await loadStatus();
 await loadDau();
 await loadUsage();
+await loadBroadcastTargets();
+previewBroadcast();
 
 // 凭证可能在私聊扫码后更新，页面保持可见时自动同步登录态
 setInterval(() => { if (!document.hidden) loadStatus(); }, 5000);

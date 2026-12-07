@@ -44,6 +44,11 @@ th { color: #889; font-weight: 500; }
 textarea { width: 100%; box-sizing: border-box; border: 1px solid #dcdfe6; border-radius: 8px; padding: 12px; font-family: monospace; font-size: 13px; resize: vertical; }
 .result { margin-top: 12px; font-size: 13px; color: #445; }
 .result pre { background: #f4f5f7; padding: 12px; border-radius: 6px; white-space: pre-wrap; }
+.md-preview { background: #fafbfc; border: 1px solid #eef0f3; border-radius: 8px; padding: 12px 14px; line-height: 1.7; }
+.md-preview h1, .md-preview h2, .md-preview h3 { margin: 8px 0; }
+.md-preview p { margin: 4px 0; }
+.md-preview ul { margin: 4px 0 4px 20px; padding: 0; }
+.md-preview blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid #d7dbe2; color: #667; }
 footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 .usage-total { color: #889; font-size: 13px; margin-bottom: 10px; }
 .usage-total b { color: #1e6feb; font-size: 16px; }

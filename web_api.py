@@ -96,6 +96,8 @@ class WebApiMixin:
             ("backend-dau", "后台报表DAU", self.api_backend_dau, ["GET"]),
             ("local-dau", "本地统计DAU", self.api_local_dau, ["GET"]),
             ("usage", "功能使用统计", self.api_usage, ["GET"]),
+            ("broadcast/targets", "广播目标统计", self.api_broadcast_targets, ["GET"]),
+            ("broadcast/send", "WebUI 确认广播", self.api_broadcast_send, ["POST"]),
             ("logout", "清除登录", self.api_logout, ["POST"]),
         ]
         for route, desc, handler, methods in routes:
@@ -204,6 +206,23 @@ class WebApiMixin:
             c.pop(key, None)
         store.save_creds(c)
         return jsonify({"success": True, "message": f"已切换到主体{index}"})
+
+    async def api_broadcast_targets(self):
+        return jsonify({"success": True, "data": await self.broadcast_targets()})
+
+    async def api_broadcast_send(self):
+        body = await request.get_json(silent=True) or {}
+        if body.get("confirm") is not True:
+            return jsonify({"success": False, "message": "请在 WebUI 中确认后再发送"})
+        content = str(body.get("content") or "")
+        result = await self.broadcast_send(
+            content,
+            include_users=bool(body.get("users", True)),
+            include_groups=bool(body.get("groups", True)),
+        )
+        if not result.get("ok"):
+            return jsonify({"success": False, "message": result.get("error") or "广播失败"})
+        return jsonify({"success": True, "data": result})
 
     @staticmethod
     async def api_logout():

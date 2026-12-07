@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>QQ 开放平台控制台</title>
-  <link rel="stylesheet" href="./style.css?v=20261207h" />
+  <link rel="stylesheet" href="./style.css?v=20261207i" />
 </head>
 <body>
   <div class="wrap">
@@ -67,6 +67,24 @@
       <div id="usage" class="usage">加载中…</div>
     </section>
 
+    <section class="card" id="broadcast-card">
+      <h2>广播 <small>仅 WebUI 确认发送</small></h2>
+      <p class="src-note" id="bc-targets">加载广播目标中…</p>
+      <div class="row compact">
+        <label><input type="checkbox" id="bc-users" checked /> 私聊用户</label>
+        <label><input type="checkbox" id="bc-groups" checked /> 群</label>
+        <span class="hint">只覆盖机器人实际记录过的会话</span>
+      </div>
+      <textarea id="bc-content" rows="8" placeholder="输入要广播的 Markdown，例如：&#10;## 更新通知&#10;**今晚 22:00** 维护&#10;- 请提前保存"></textarea>
+      <div class="row">
+        <button id="btn-bc-preview" class="ghost">预览</button>
+        <button id="btn-bc-send" class="primary">确认广播</button>
+        <span class="hint" id="bc-count">0 字</span>
+      </div>
+      <div id="bc-preview" class="result"></div>
+      <div id="bc-result" class="result"></div>
+    </section>
+
     <section class="card">
       <h2>Markdown 实测 <small>发送一段 MD，查看机器人返回效果</small></h2>
       <textarea id="md-content" rows="5" placeholder="输入 markdown 内容，例如：&#10;**标题**&#10;- 列表项&#10;&#10;按钮语法：按钮[点我,qdash_dau,2,true,1]"></textarea>
@@ -79,6 +97,6 @@
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>
-  <script type="module" src="./app.js?v=20261207h"></script>
+  <script type="module" src="./app.js?v=20261207i"></script>
 </body>
 </html>
