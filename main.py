@@ -52,6 +52,51 @@ class QQDashPlugin(WebApiMixin, Star):
             pass
 
     @staticmethod
+    def _registered_commands() -> dict[str, str]:
+        """返回所有插件已注册的命令/别名 -> 所属模块。"""
+        from astrbot.core.star.filter.command import CommandFilter
+        from astrbot.core.star.star_handler import star_handlers_registry
+
+        result: dict[str, str] = {}
+        for handler in star_handlers_registry:
+            if not getattr(handler, "enabled", True):
+                continue
+            module = str(getattr(handler, "handler_module_path", "") or "")
+            for flt in getattr(handler, "event_filters", []) or []:
+                if isinstance(flt, CommandFilter):
+                    for name in flt.get_complete_command_names():
+                        if name:
+                            result.setdefault(str(name), module)
+        return result
+
+    def _track_global_command(self, event: AstrMessageEvent) -> None:
+        """记录其他插件指令；QQDash 自己的指令仍由原有 _track 记录。"""
+        try:
+            if hasattr(event, "is_at_or_wake_command") and not event.is_at_or_wake_command:
+                return
+            parts = [
+                str(getattr(part, "text", "") or "")
+                for part in event.get_messages()
+                if isinstance(part, Plain)
+            ]
+            text = "".join(parts).strip() or event.get_message_str().strip()
+            text = re.sub(r"\s+", " ", text)
+            text = re.sub(r"^\[At:[^\]]+\]\s*", "", text)
+            text = re.sub(r"^@\S+\s*", "", text).strip()
+            if not text:
+                return
+            commands = self._registered_commands()
+            for name in sorted(commands, key=len, reverse=True):
+                if text == name or text.startswith(name + " "):
+                    module = commands.get(name, "")
+                    if "astrbot_plugin_qqdash" in module:
+                        return
+                    store.track_command(name, str(event.get_sender_id()))
+                    return
+        except Exception:
+            pass
+
+    @staticmethod
     def _mention(event: AstrMessageEvent) -> str:
         try:
             return f"<@{event.get_sender_id()}>"
@@ -837,8 +882,23 @@ class QQDashPlugin(WebApiMixin, Star):
             store.record_message(sender, gid)
         except Exception:
             pass
+        self._track_global_command(event)
 
     # ── 按钮回调 ──
+
+    @filter.button_action()
+    async def on_any_action(self, event: AstrMessageEvent):
+        """记录所有非 QQDash 按钮点击，供全局功能统计使用。"""
+        interaction = event.get_button_interaction()
+        if interaction is None:
+            return
+        action = str(interaction.action_id or "")
+        if not action or action.startswith("qdash_"):
+            return
+        try:
+            store.track_command(f"按钮:{action}", str(event.get_sender_id()))
+        except Exception:
+            pass
 
     @filter.button_action()
     async def on_action(self, event: AstrMessageEvent):
