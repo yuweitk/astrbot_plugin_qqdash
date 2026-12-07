@@ -72,8 +72,6 @@ class QQDashPlugin(WebApiMixin, Star):
     def _track_global_command(self, event: AstrMessageEvent) -> None:
         """记录其他插件指令；QQDash 自己的指令仍由原有 _track 记录。"""
         try:
-            if hasattr(event, "is_at_or_wake_command") and not event.is_at_or_wake_command:
-                return
             parts = [
                 str(getattr(part, "text", "") or "")
                 for part in event.get_messages()
