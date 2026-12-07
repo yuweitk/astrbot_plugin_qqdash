@@ -80,10 +80,17 @@ class QQDashPlugin(WebApiMixin, Star):
                 if isinstance(part, Plain)
             ]
             text = "".join(parts).strip() or event.get_message_str().strip()
+            consumed = ""
+            try:
+                consumed = str(event.get_extra("_consumed_wake_prefix") or "")
+            except Exception:
+                pass
+            if consumed and text.startswith(consumed):
+                text = text[len(consumed) :]
             text = re.sub(r"\s+", " ", text)
             text = re.sub(r"^\[At:[^\]]+\]\s*", "", text)
             text = re.sub(r"^@\S+\s*", "", text)
-            text = re.sub(r"^[/#／]+\s*", "", text).strip()
+            text = re.sub(r"^[/#／!！.。]+\s*", "", text).strip()
             if not text:
                 return
             commands = self._registered_commands()
