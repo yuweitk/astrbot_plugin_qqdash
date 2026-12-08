@@ -603,14 +603,69 @@ class QQDashPlugin(WebApiMixin, Star):
             },
         }
 
+    # 按钮动作类型，与 astrbot_plugin_qqofficial_buttons/core/models.py 保持一致
+    BC_ACTION_TYPES = {"callback_command", "link", "command", "input", "send_text", "callback_text"}
+
+    @staticmethod
+    def _broadcast_rows(buttons: Any) -> list[Any]:
+        """把 WebUI 拼好的按钮转成 ActionRow 列表。
+
+        数据结构复用 astrbot_plugin_qqofficial_buttons 的 preset["rows"]：
+          {"id","label","visited_label","style","action":{"type","value"},"permission":{...}}
+        每行最多 3 个按钮，超出自动换行。
+        """
+        if not buttons:
+            return []
+        try:
+            from astrbot.api.message_components import ActionRow, Button
+        except Exception as exc:
+            logger.warning(f"[QQDash] 按钮组件不可用：{exc}")
+            return []
+
+        valid = []
+        for i, b in enumerate(buttons if isinstance(buttons, list) else []):
+            if not isinstance(b, dict):
+                continue
+            label = str(b.get("label") or "").strip()[:20]
+            action = b.get("action") or {}
+            action_type = str(action.get("type") or "callback_command").strip()
+            value = str(action.get("value") or "").strip()
+            if not label or not value:
+                continue
+            if action_type not in QQDashPlugin.BC_ACTION_TYPES:
+                action_type = "callback_command"
+            # link 必须是 https
+            if action_type == "link" and not value.lower().startswith("https://"):
+                logger.warning(f"[QQDash] 广播按钮链接必须是 https，已跳过：{value[:40]}")
+                continue
+            style_num = int(b.get("style") or 1)
+            style = (
+                Button.Style.PRIMARY if style_num == 1
+                else Button.Style.DANGER if style_num == 3
+                else Button.Style.DEFAULT
+            )
+            data = {"c": value, "t": action_type}
+            valid.append(
+                Button(id=str(b.get("id") or f"bc{i}")[:48], label=label,
+                       action=Button.CallbackAction(data=data), style=style)
+            )
+
+        rows: list[Any] = []
+        for i in range(0, len(valid), 3):
+            chunk = valid[i : i + 3]
+            if chunk:
+                rows.append(ActionRow(buttons=chunk))
+        return rows
+
     async def broadcast_send(
         self,
         content: str,
         include_users: bool = True,
         include_groups: bool = True,
+        buttons: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         content = str(content or "").strip()
-        if not content:
+        if not content and not buttons:
             return {"ok": False, "error": "广播内容为空"}
         if len(content) > 4500:
             return {"ok": False, "error": "内容超过 4500 字，请拆分后再发"}
@@ -642,6 +697,9 @@ class QQDashPlugin(WebApiMixin, Star):
                         chain.use_markdown_ = True
                     except Exception:
                         pass
+                    # 附带内联按钮（如果有）
+                    for row in self._broadcast_rows(buttons):
+                        chain.chain.append(row)
                     await platform.send_by_session(session, chain)
                     return True, ""
                 except Exception as e:

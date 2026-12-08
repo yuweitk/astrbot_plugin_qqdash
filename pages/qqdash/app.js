@@ -328,14 +328,220 @@ function broadcastSelection() {
 function previewBroadcast() {
   const content = $("bc-content").value;
   $("bc-count").textContent = `${content.length} 字`;
-  $("bc-preview").innerHTML = content.trim()
+  if (!content.trim() && !bcButtonRows.length) {
+    $("bc-preview").innerHTML = "暂无内容";
+    return;
+  }
+  let html = content.trim()
     ? `<div class="md-preview">${renderMarkdownPreview(content)}</div>`
-    : "暂无内容";
+    : "";
+  if (bcButtonRows.length) {
+    html += `<div class="mb-preview-btns">${bcButtonRows.flat().map(b =>
+      `<span class="mb-preview-btn st${esc(b.style)}">${esc(b.label)}</span>`
+    ).join("")}</div>`;
+  }
+  $("bc-preview").innerHTML = html;
 }
+
+/* ── 广播按钮编辑器 ──
+ * 数据结构、动作类型、样式取值均复用 astrbot_plugin_qqofficial_buttons
+ * （见 core/models.py 的 ACTION_TYPES / STYLE_VALUES / normalize_button）。
+ */
+
+// 动作类型：与官方插件 model 保持一致
+const BC_ACTION_TYPES = [
+  ["callback_command", "回调指令（点了执行某个指令）"],
+  ["link", "打开链接"],
+  ["command", "发送指令（用户可见）"],
+  ["input", "回填输入框"],
+  ["send_text", "发送文本（点了自动回复）"],
+  ["callback_text", "回调文本（静默回复）"],
+];
+// 样式：0=白 1=蓝 3=红 4=灰（官方 STYLE_VALUES）
+const BC_STYLES = [
+  [0, "白底"],
+  [1, "蓝色"],
+  [3, "红色"],
+  [4, "灰色"],
+];
+
+// 二维数组，和官方 preset["rows"] 同构
+let bcButtonRows = [];
+
+function bcNewId(i) {
+  return "bc" + Date.now().toString(36).slice(-4) + i;
+}
+
+function bcAddButton() {
+  const line = (bcButtonRows[bcButtonRows.length - 1] || []);
+  if (line.length >= 3) {
+    bcButtonRows.push([]);
+  }
+  const idx = bcButtonRows.length - 1;
+  bcButtonRows[idx].push({
+    id: bcNewId(bcButtonRows.flat().length),
+    label: "",
+    visited_label: "",
+    style: 1,
+    action: { type: "callback_command", value: "" },
+    permission: { type: 2, user_ids: [], role_ids: [] },
+  });
+  bcRenderButtons();
+}
+
+function bcRenderButtons() {
+  const box = $("bc-btn-list");
+  if (!bcButtonRows.length) {
+    box.innerHTML = '<span class="hint">还没有按钮，点「＋ 添加按钮」开始</span>';
+    return;
+  }
+  let html = "";
+  bcButtonRows.forEach((row, ri) => {
+    html += `<div class="bc-row">`;
+    html += `<span class="bc-row-tag">第${ri + 1}行</span>`;
+    row.forEach((b, bi) => {
+      const opts = BC_ACTION_TYPES.map(
+        ([v, t]) => `<option value="${v}"${b.action.type === v ? " selected" : ""}>${t}</option>`
+      ).join("");
+      const styles = BC_STYLES.map(
+        ([v, t]) => `<option value="${v}"${Number(b.style) === v ? " selected" : ""}>${t}</option>`
+      ).join("");
+      html += `
+      <div class="bc-card">
+        <input class="bc-in bc-label" data-ri="${ri}" data-bi="${bi}" data-f="label"
+               placeholder="按钮文字" maxlength="20" value="${esc(b.label)}">
+        <input class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="visited"
+               placeholder="点过之后显示的文字（可空）" maxlength="20" value="${esc(b.visited_label)}">
+        <select class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="type">${opts}</select>
+        <input class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="value"
+               placeholder="${b.action.type === "link" ? "https:// 开头" : "动作内容，如 qdash_dau"}"
+               value="${esc(b.action.value)}">
+        <select class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="style">${styles}</select>
+        <button class="bc-del" data-ri="${ri}" data-bi="${bi}">删除</button>
+      </div>`;
+    });
+    html += `</div>`;
+  });
+  box.innerHTML = html;
+  bcBindButtonInputs();
+}
+
+function bcBindButtonInputs() {
+  document.querySelectorAll("#bc-btn-list .bc-in").forEach(el => {
+    el.addEventListener("input", bcOnFieldChange);
+    el.addEventListener("change", bcOnFieldChange);
+  });
+  document.querySelectorAll("#bc-btn-list .bc-del").forEach(el => {
+    el.addEventListener("click", () => {
+      const ri = +el.dataset.ri, bi = +el.dataset.bi;
+      bcButtonRows[ri].splice(bi, 1);
+      if (!bcButtonRows[ri].length) bcButtonRows.splice(ri, 1);
+      bcRenderButtons();
+      previewBroadcast();
+    });
+  });
+}
+
+function bcOnFieldChange(e) {
+  const el = e.target;
+  const ri = +el.dataset.ri, bi = +el.dataset.bi, f = el.dataset.f;
+  const b = bcButtonRows[ri][bi];
+  if (f === "label") b.label = el.value;
+  else if (f === "visited") b.visited_label = el.value;
+  else if (f === "type") {
+    b.action.type = el.value;
+    bcRenderButtons();
+  } else if (f === "value") b.action.value = el.value;
+  else if (f === "style") b.style = Number(el.value);
+  previewBroadcast();
+}
+
+/* Markdown 快捷插入 */
+function mbInsertAtCursor(text) {
+  const ta = $("bc-content");
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+  const caret = start + text.length;
+  ta.selectionStart = ta.selectionEnd = caret;
+  ta.focus();
+  previewBroadcast();
+}
+
+function mbInsert(kind) {
+  const ta = $("bc-content");
+  const sel = ta.value.slice(ta.selectionStart ?? 0, ta.selectionEnd ?? 0);
+  const map = {
+    h2: () => "## " + (sel || "标题") + "\n",
+    bold: () => "**" + (sel || "加粗") + "**",
+    italic: () => "*" + (sel || "斜体") + "*",
+    code: () => "`" + (sel || "代码") + "`",
+    quote: () => "> " + (sel || "引用") + "\n",
+    divider: () => "\n---\n",
+    list: () => "- " + (sel || "列表项") + "\n",
+    at: () => {
+      const uid = prompt("要 @ 的用户 openid（可留空占位）", "");
+      return uid === null ? null : "<@" + (uid || "openid") + ">";
+    },
+    link: () => {
+      const url = prompt("链接地址（https:// 开头）", "https://");
+      return url ? "[" + (sel || "链接") + "](" + url + ")" : null;
+    },
+    image: () => {
+      const url = prompt("图片地址（https:// 开头）", "https://");
+      if (!url) return null;
+      const w = prompt("宽度 px（可留空）", "300");
+      return `![图片${w ? " #" + w + "px" : ""}](${url})`;
+    },
+  };
+  const fn = map[kind];
+  if (!fn) return;
+  const out = fn();
+  if (out !== null && out !== undefined) mbInsertAtCursor(out);
+}
+
+/* ── 页面标签切换 ── */
+function switchPanel(name) {
+  document.querySelectorAll(".panel").forEach(el => {
+    el.classList.toggle("active", el.id === name);
+  });
+  document.querySelectorAll(".ptab").forEach(el => {
+    el.classList.toggle("active", el.dataset.panel === name);
+  });
+  try { localStorage.setItem("qqdash_panel", name); } catch (e) {}
+}
+
+document.querySelectorAll(".ptab").forEach(btn => {
+  btn.addEventListener("click", () => switchPanel(btn.dataset.panel));
+});
+
+// 恢复上次停留的页面
+try {
+  const saved = localStorage.getItem("qqdash_panel");
+  if (saved && document.getElementById(saved)) switchPanel(saved);
+} catch (e) {}
+
+document.querySelectorAll(".mb-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    if (btn.dataset.ins === "button") bcAddButton();
+    else mbInsert(btn.dataset.ins);
+  });
+});
+
+$("btn-bc-clear") && $("btn-bc-clear").addEventListener("click", () => {
+  if (!confirm("清空广播内容和按钮？")) return;
+  $("bc-content").value = "";
+  bcButtonRows = [];
+  bcRenderButtons();
+  previewBroadcast();
+});
 
 async function sendBroadcast() {
   const content = $("bc-content").value;
-  if (!content.trim()) { $("bc-result").textContent = "请先输入广播内容"; return; }
+  if (!content.trim() && !bcButtonRows.length) {
+    $("bc-result").textContent = "请先输入广播内容或添加按钮";
+    return;
+  }
   const sel = broadcastSelection();
   if (!sel.total) { $("bc-result").textContent = "当前没有可发送的已知会话"; return; }
   if (!confirm(`确认广播给 ${sel.users} 个私聊用户、${sel.groups} 个群？`)) return;
@@ -345,6 +551,7 @@ async function sendBroadcast() {
     users: $("bc-users").checked,
     groups: $("bc-groups").checked,
     confirm: true,
+    buttons: bcButtonRows.flat(),
   });
   if (!r.success) { $("bc-result").textContent = "广播失败：" + (r.message || "未知错误"); return; }
   const d = r.data || {};

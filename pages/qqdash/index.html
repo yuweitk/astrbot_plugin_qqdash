@@ -18,7 +18,16 @@
       <span id="badge" class="badge off">未登录</span>
     </header>
 
-    <section class="card" id="login-card">
+    <nav class="page-tabs">
+      <button class="ptab active" data-panel="p-login">🔑 登录</button>
+      <button class="ptab" data-panel="p-dau">📊 DAU</button>
+      <button class="ptab" data-panel="p-usage">📈 功能统计</button>
+      <button class="ptab" data-panel="p-broadcast">📢 广播</button>
+      <button class="ptab" data-panel="p-md">🧪 MD 实测</button>
+    </nav>
+
+    <div class="panel active" id="p-login">
+      <section class="card card-flat" id="login-card">
       <h2>登录状态</h2>
       <div id="status" class="status">加载中…</div>
       <div class="row">
@@ -39,12 +48,13 @@
       <div id="login-qr" class="qr-box" hidden></div>
     </section>
 
-    <section class="card">
+    <section class="card card-flat">
       <h2>机器人列表 <small>来源：QQ 开放平台</small></h2>
       <div id="bots" class="list">—</div>
-    </section>
+    </section></div>
 
-    <section class="card">
+    <div class="panel" id="p-dau">
+      <section class="card card-flat">
       <div class="section-head">
         <h2>DAU 趋势</h2>
         <div class="tabs">
@@ -61,8 +71,10 @@
       <div id="chart" class="chart"></div>
       <table id="dau-table"><thead></thead><tbody></tbody></table>
     </section>
+    </div>
 
-    <section class="card">
+    <div class="panel" id="p-usage">
+      <section class="card card-flat">
       <h2>功能使用统计 <small>指令 / 按钮调用次数</small></h2>
       <div class="row compact">
         <label>统计区间
@@ -109,8 +121,10 @@
 
       <div id="usage-ai-out" class="ai-out" hidden></div>
     </section>
+    </div>
 
-    <section class="card" id="broadcast-card">
+    <div class="panel" id="p-broadcast">
+      <section class="card card-flat" id="broadcast-card">
       <h2>广播 <small>仅 WebUI 确认发送</small></h2>
       <p class="src-note" id="bc-targets">加载广播目标中…</p>
       <div class="row compact">
@@ -118,17 +132,43 @@
         <label><input type="checkbox" id="bc-groups" checked /> 群</label>
         <span class="hint">只覆盖机器人实际记录过的会话</span>
       </div>
-      <textarea id="bc-content" rows="8" placeholder="输入要广播的 Markdown，例如：&#10;## 更新通知&#10;**今晚 22:00** 维护&#10;- 请提前保存"></textarea>
-      <div class="row">
-        <button id="btn-bc-preview" class="ghost">预览</button>
-        <button id="btn-bc-send" class="primary">确认广播</button>
-        <span class="hint" id="bc-count">0 字</span>
+      <!-- 可视化编辑器 -->
+      <div class="md-builder">
+        <div class="mb-toolbar">
+          <button class="mb-btn" data-ins="h2">标题</button>
+          <button class="mb-btn" data-ins="bold"><b>B</b> 加粗</button>
+          <button class="mb-btn" data-ins="italic"><i>I</i> 斜体</button>
+          <button class="mb-btn" data-ins="code">`代码`</button>
+          <button class="mb-btn" data-ins="quote">引用</button>
+          <button class="mb-btn" data-ins="divider">分割线</button>
+          <button class="mb-btn" data-ins="list">列表项</button>
+          <button class="mb-btn" data-ins="link">链接</button>
+          <button class="mb-btn" data-ins="at">@艾特</button>
+          <button class="mb-btn" data-ins="image">图片</button>
+          <button class="mb-btn accent" data-ins="button">＋按钮</button>
+        </div>
+
+        <div class="mb-sec">
+          <div class="mb-sec-head">已插入的按钮 <small>点击可编辑 / 删除</small></div>
+          <div id="bc-btn-list" class="mb-btn-list"><span class="hint">还没有按钮</span></div>
+        </div>
+
+        <textarea id="bc-content" rows="10" placeholder="点上面的按钮插入内容，或直接在这里编辑&#10;（生成的是 QQ 官方 markdown，支持 标题/加粗/列表/@艾特）"></textarea>
+
+        <div class="row">
+          <button id="btn-bc-preview" class="ghost">预览</button>
+          <button id="btn-bc-clear" class="ghost">清空</button>
+          <button id="btn-bc-send" class="primary">确认广播</button>
+          <span class="hint" id="bc-count">0 字</span>
+        </div>
       </div>
       <div id="bc-preview" class="result"></div>
       <div id="bc-result" class="result"></div>
     </section>
+    </div>
 
-    <section class="card">
+    <div class="panel" id="p-md">
+      <section class="card card-flat">
       <h2>Markdown 实测 <small>发送一段 MD，查看机器人返回效果</small></h2>
       <textarea id="md-content" rows="5" placeholder="输入 markdown 内容，例如：&#10;**标题**&#10;- 列表项&#10;&#10;按钮语法：按钮[点我,qdash_dau,2,true,1]"></textarea>
       <div class="row">
@@ -136,7 +176,7 @@
         <span class="hint">指令等价：`qmd &lt;内容&gt;`</span>
       </div>
       <div id="md-result" class="result"></div>
-    </section>
+    </section></div>
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>

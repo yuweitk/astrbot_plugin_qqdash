@@ -397,4 +397,3 @@ def usage_stats(days: int = 7) -> dict[str, Any]:
         "repeat_users": repeat_users,
         "commands": commands,
     }
-

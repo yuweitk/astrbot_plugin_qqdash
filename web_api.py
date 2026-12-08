@@ -216,10 +216,20 @@ class WebApiMixin:
         if body.get("confirm") is not True:
             return jsonify({"success": False, "message": "请在 WebUI 中确认后再发送"})
         content = str(body.get("content") or "")
+        # 前端传的是二维数组（与官方插件的 preset["rows"] 同构），这里铺平
+        raw_buttons = body.get("buttons") or []
+        buttons: list = []
+        if isinstance(raw_buttons, list):
+            for item in raw_buttons:
+                if isinstance(item, list):
+                    buttons.extend(b for b in item if isinstance(b, dict))
+                elif isinstance(item, dict):
+                    buttons.append(item)
         result = await self.broadcast_send(
             content,
             include_users=bool(body.get("users", True)),
             include_groups=bool(body.get("groups", True)),
+            buttons=buttons,
         )
         if not result.get("ok"):
             return jsonify({"success": False, "message": result.get("error") or "广播失败"})
