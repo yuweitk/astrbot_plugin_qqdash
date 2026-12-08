@@ -727,10 +727,13 @@ class QQDashPlugin(WebApiMixin, Star):
                 row=idx,
                 style="primary" if appid and appid == saved_appid else "default",
             ))
-        self._save_bot_apps(bot_apps)
         if first_appid and not saved_appid:
             saved["appid"] = first_appid
-            store.save_creds(saved)
+            # 注意：必须先更新 saved 里的 appid，再统一写一次，
+            # 不能先 _save_bot_apps 再用旧 saved 整体覆盖——那会把刚写的
+            # bot_apps 冲成旧值（None），导致点按钮时提示「序号已失效」。
+        saved["bot_apps"] = json.dumps(bot_apps, ensure_ascii=False)
+        store.save_creds(saved)
         await self._send_md(event, "\n".join(lines), buttons)
 
     @filter.permission_type(filter.PermissionType.ADMIN)
@@ -1006,7 +1009,11 @@ class QQDashPlugin(WebApiMixin, Star):
                 idx = -1
             apps = self._bot_apps()
             if not (0 <= idx < len(apps)):
-                await self._send_md(event, self._mention(event) + "\n❌ 机器人序号已失效，请重新 `q机器人`")
+                await self._send_md(
+                    event,
+                    self._mention(event) + "\n⚠️ 机器人列表已刷新，点下面按钮重新拉取",
+                    [[self._btn("🤖 机器人列表", "qdash_bots", 1)]],
+                )
                 return
             appid = str(apps[idx].get("appid") or "")
             if not appid:
