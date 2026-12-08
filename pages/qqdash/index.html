@@ -64,7 +64,50 @@
 
     <section class="card">
       <h2>功能使用统计 <small>指令 / 按钮调用次数</small></h2>
+      <div class="row compact">
+        <label>统计区间
+          <select id="usage-days">
+            <option value="7">近 7 天</option>
+            <option value="14">近 14 天</option>
+            <option value="30">近 30 天</option>
+            <option value="90">近 90 天</option>
+          </select>
+        </label>
+        <button id="btn-usage-refresh">刷新</button>
+        <button id="btn-usage-ai" class="primary">AI 分析</button>
+      </div>
+
+      <div class="stat-grid" id="usage-kpi">
+        <div class="stat-box"><span class="stat-num" id="kpi-total">-</span><span class="stat-label">累计调用</span></div>
+        <div class="stat-box"><span class="stat-num" id="kpi-users">-</span><span class="stat-label">独立用户</span></div>
+        <div class="stat-box"><span class="stat-num" id="kpi-repeat">-</span><span class="stat-label">复访用户</span></div>
+        <div class="stat-box"><span class="stat-num" id="kpi-peak">-</span><span class="stat-label">峰值时段</span></div>
+      </div>
+
+      <h3 class="sub-h">每日趋势</h3>
+      <div id="usage-trend" class="mini-chart">加载中…</div>
+
+      <h3 class="sub-h">24 小时活跃分布</h3>
+      <div id="usage-hourly" class="hour-grid">加载中…</div>
+
+      <h3 class="sub-h">星期分布</h3>
+      <div id="usage-weekday" class="hour-grid">加载中…</div>
+
+      <h3 class="sub-h">指令排行</h3>
       <div id="usage" class="usage">加载中…</div>
+
+      <div class="two-col">
+        <div>
+          <h3 class="sub-h">活跃用户 Top5</h3>
+          <div id="usage-users" class="usage">加载中…</div>
+        </div>
+        <div>
+          <h3 class="sub-h">活跃群 Top5</h3>
+          <div id="usage-groups" class="usage">加载中…</div>
+        </div>
+      </div>
+
+      <div id="usage-ai-out" class="ai-out" hidden></div>
     </section>
 
     <section class="card" id="broadcast-card">

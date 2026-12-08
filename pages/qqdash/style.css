@@ -58,3 +58,103 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 .usage-bar i { display: block; height: 100%; background: #4b9bff; border-radius: 4px; }
 .usage-num { width: 90px; text-align: right; color: #667; }
 .usage-num small { color: #aab; }
+
+/* ── 功能统计多维面板 ── */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 12px 0 18px;
+}
+.stat-box {
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: 8px;
+  padding: 12px 10px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stat-num { font-size: 22px; font-weight: 700; line-height: 1.1; }
+.stat-label { font-size: 12px; opacity: 0.65; }
+
+.sub-h { font-size: 13px; font-weight: 600; opacity: 0.75; margin: 16px 0 8px; }
+
+/* 趋势柱状图 */
+.bar-wrap {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 110px;
+  padding: 6px 0;
+  overflow-x: auto;
+}
+.bar-col {
+  flex: 1 0 14px;
+  min-width: 14px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  position: relative;
+}
+.bar-fill {
+  width: 70%;
+  background: linear-gradient(180deg, #4c9aff, #2b6cd4);
+  border-radius: 3px 3px 0 0;
+  transition: height .25s ease;
+}
+.bar-lbl {
+  font-size: 9px;
+  opacity: 0.5;
+  margin-top: 3px;
+  white-space: nowrap;
+  transform: rotate(-45deg);
+  transform-origin: top left;
+}
+
+/* 小时 / 星期格子 */
+.hour-grid {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 90px;
+  padding: 4px 0;
+}
+.hour-cell {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+.hour-bar {
+  width: 70%;
+  background: rgba(76, 154, 255, 0.55);
+  border-radius: 2px 2px 0 0;
+  transition: height .25s ease;
+}
+.hour-cell.hot .hour-bar { background: #ff9f43; }
+.hour-lbl { font-size: 9px; opacity: 0.45; margin-top: 2px; }
+
+.two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+@media (max-width: 640px) {
+  .two-col { grid-template-columns: 1fr; }
+}
+
+.ai-out {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 8px;
+  background: rgba(76, 154, 255, 0.08);
+  border-left: 3px solid #4c9aff;
+  white-space: pre-wrap;
+  line-height: 1.65;
+  font-size: 13px;
+}

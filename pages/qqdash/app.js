@@ -162,16 +162,119 @@ async function loadDau() {
   } catch (e) { $("chart").textContent = "加载失败：" + e.message; }
 }
 
+let usageDays = 7;
+let lastUsage = null;
+
 async function loadUsage() {
+  const daysEl = $("usage-days");
+  usageDays = parseInt((daysEl && daysEl.value) || "7", 10) || 7;
   try {
-    const r = await getPlugin("usage", { days: 7 });
-    if (!r.success || !r.data.ranking.length) { $("usage").textContent = "暂无使用记录"; return; }
-    const max = r.data.ranking[0].total || 1;
-    $("usage").innerHTML = `<div class="usage-total">累计调用 <b>${r.data.total}</b> 次</div>` +
-      r.data.ranking.slice(0, 10).map(x =>
-        `<div class="usage-row"><span class="usage-name">${esc(x.command)}</span><div class="usage-bar"><i style="width:${Math.round(x.total/max*100)}%"></i></div><span class="usage-num">${x.total} <small>今日${x.today}</small></span></div>`
-      ).join("");
-  } catch (e) { $("usage").textContent = "加载失败：" + e.message; }
+    const r = await getPlugin("usage", { days: usageDays });
+    if (!r.success) { $("usage").textContent = "加载失败"; return; }
+    const d = r.data || {};
+    lastUsage = d;
+    if (!d.ranking || !d.ranking.length) {
+      $("usage").textContent = "暂无使用记录";
+      ["usage-trend", "usage-hourly", "usage-weekday", "usage-users", "usage-groups"].forEach(k => { $(k).textContent = "-"; });
+      return;
+    }
+    renderKpi(d);
+    renderTrend(d.trend || []);
+    renderHourly(d.hourly || {}, d.peak_hour);
+    renderWeekday(d.weekday || {});
+    renderRanking(d.ranking);
+    renderUsers(d.active_users || []);
+    renderGroups(d.top_groups || []);
+  } catch (e) {
+    $("usage").textContent = "加载失败：" + e.message;
+  }
+}
+
+function renderKpi(d) {
+  $("kpi-total").textContent = d.total || 0;
+  $("kpi-users").textContent = d.total_users || 0;
+  $("kpi-repeat").textContent = d.repeat_users || 0;
+  $("kpi-peak").textContent = d.peak_hour !== undefined && d.peak_hour !== ""
+    ? String(d.peak_hour).padStart(2, "0") + ":00" : "-";
+}
+
+function renderTrend(trend) {
+  if (!trend.length) { $("usage-trend").textContent = "-"; return; }
+  const max = Math.max(...trend.map(t => t.count), 1);
+  const bars = trend.map(t => {
+    const h = Math.round((t.count / max) * 100);
+    return `<div class="bar-col" title="${t.date}: ${t.count} 次">
+      <div class="bar-fill" style="height:${Math.max(h, 2)}%"></div>
+      <span class="bar-lbl">${t.date.slice(5)}</span></div>`;
+  }).join("");
+  $("usage-trend").innerHTML = `<div class="bar-wrap">${bars}</div>`;
+}
+
+function renderHourly(hourly, peak) {
+  const max = Math.max(...Object.values(hourly), 1);
+  let html = "";
+  for (let h = 0; h < 24; h++) {
+    const v = hourly[String(h)] || 0;
+    const pct = Math.round((v / max) * 100);
+    const hot = String(h) === String(peak) && v > 0;
+    html += `<div class="hour-cell${hot ? " hot" : ""}" title="${String(h).padStart(2, "0")}:00 · ${v} 次">
+      <div class="hour-bar" style="height:${Math.max(pct, 2)}%"></div>
+      <span class="hour-lbl">${h}</span></div>`;
+  }
+  $("usage-hourly").innerHTML = html;
+}
+
+function renderWeekday(weekday) {
+  const names = ["一", "二", "三", "四", "五", "六", "日"];
+  const max = Math.max(...Object.values(weekday), 1);
+  $("usage-weekday").innerHTML = names.map((n, i) => {
+    const v = weekday[String(i)] || 0;
+    const pct = Math.round((v / max) * 100);
+    return `<div class="hour-cell" title="周${n} · ${v} 次">
+      <div class="hour-bar" style="height:${Math.max(pct, 2)}%"></div>
+      <span class="hour-lbl">${n}</span></div>`;
+  }).join("");
+}
+
+function renderRanking(ranking) {
+  const max = ranking[0].total || 1;
+  $("usage").innerHTML = ranking.slice(0, 12).map(x =>
+    `<div class="usage-row"><span class="usage-name">${esc(x.command)}</span>
+      <div class="usage-bar"><i style="width:${Math.round(x.total / max * 100)}%"></i></div>
+      <span class="usage-num">${x.total} <small>今日${x.today} · ${x.users}人</small></span></div>`
+  ).join("");
+}
+
+function renderUsers(users) {
+  if (!users.length) { $("usage-users").textContent = "-"; return; }
+  $("usage-users").innerHTML = users.slice(0, 5).map((u, i) =>
+    `<div class="usage-row"><span class="usage-name">${i + 1}. <code>${esc(u.short)}…</code></span>
+      <span class="usage-num">${u.count} 次 <small>${u.distinct_commands} 种功能</small></span></div>`
+  ).join("");
+}
+
+function renderGroups(groups) {
+  if (!groups.length) { $("usage-groups").textContent = "-"; return; }
+  $("usage-groups").innerHTML = groups.slice(0, 5).map((g, i) =>
+    `<div class="usage-row"><span class="usage-name">${i + 1}. <code>${esc(g.group)}…</code></span>
+      <span class="usage-num">${g.count} 次</span></div>`
+  ).join("");
+}
+
+async function runUsageAI() {
+  const box = $("usage-ai-out");
+  const btn = $("btn-usage-ai");
+  box.hidden = false;
+  box.textContent = "正在分析，请稍候…";
+  btn.disabled = true;
+  try {
+    const r = await postPlugin("usage/ai", { days: usageDays });
+    box.textContent = r.success ? (r.text || "模型没有返回内容") : ("分析失败：" + (r.error || "未知错误"));
+  } catch (e) {
+    box.textContent = "分析失败：" + e.message;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 let bcTargets = { users: 0, groups: 0 };
@@ -259,6 +362,9 @@ $("btn-bc-send").addEventListener("click", sendBroadcast);
 $("bc-users").addEventListener("change", previewBroadcast);
 $("bc-groups").addEventListener("change", previewBroadcast);
 $("btn-refresh").addEventListener("click", () => { loadDau(); loadUsage(); });
+$("btn-usage-refresh").addEventListener("click", loadUsage);
+$("btn-usage-ai").addEventListener("click", runUsageAI);
+$("usage-days").addEventListener("change", loadUsage);
 $("days").addEventListener("change", loadDau);
 $("bot-picker").addEventListener("change", (e) => {
   currentAppid = e.target.value || "";

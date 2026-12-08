@@ -96,6 +96,7 @@ class WebApiMixin:
             ("backend-dau", "后台报表DAU", self.api_backend_dau, ["GET"]),
             ("local-dau", "本地统计DAU", self.api_local_dau, ["GET"]),
             ("usage", "功能使用统计", self.api_usage, ["GET"]),
+            ("usage/ai", "AI 分析使用行为", self.api_usage_ai, ["POST"]),
             ("broadcast/targets", "广播目标统计", self.api_broadcast_targets, ["GET"]),
             ("broadcast/send", "WebUI 确认广播", self.api_broadcast_send, ["POST"]),
             ("logout", "清除登录", self.api_logout, ["POST"]),
@@ -361,3 +362,63 @@ class WebApiMixin:
         except (TypeError, ValueError):
             days = 7
         return jsonify({"success": True, "source": "本插件指令/按钮调用计数", "data": store.usage_stats(days)})
+
+    async def api_usage_ai(self):
+        """把统计结果交给当前对话模型，返回行为分析文本"""
+        import json as _json
+        try:
+            body = await request.json() if request.is_json else {}
+        except Exception:
+            body = {}
+        try:
+            days = max(1, min(90, int((body or {}).get("days", 7))))
+        except (TypeError, ValueError):
+            days = 7
+
+        stats = store.usage_stats(days)
+        if not stats.get("ranking"):
+            return jsonify({"success": False, "error": "暂无数据可分析"})
+
+        compact = {
+            "days": days,
+            "total": stats.get("total"),
+            "total_users": stats.get("total_users"),
+            "repeat_users": stats.get("repeat_users"),
+            "peak_hour": stats.get("peak_hour"),
+            "peak_weekday": stats.get("peak_weekday"),
+            "channels": stats.get("channels"),
+            "trend": [t["count"] for t in (stats.get("trend") or [])],
+            "hourly": {k: v for k, v in (stats.get("hourly") or {}).items() if v},
+            "weekday": {k: v for k, v in (stats.get("weekday") or {}).items() if v},
+            "ranking": [
+                {"cmd": r["command"], "total": r["total"], "users": r["users"]}
+                for r in (stats.get("ranking") or [])[:12]
+            ],
+            "active_users": [
+                {"id": u["short"], "n": u["count"], "cmds": u["distinct_commands"]}
+                for u in (stats.get("active_users") or [])[:8]
+            ],
+        }
+        prompt = (
+            "你是数据分析助手。下面是 QQ 机器人最近的用户使用统计（JSON）。\n"
+            "请分析用户的使用行为模式，用简洁中文输出：\n"
+            "1. 整体活跃度（结合趋势、峰值时段、星期分布）\n"
+            "2. 热门与冷门功能，以及冷门可能的原因\n"
+            "3. 用户行为特征（重度用户 vs 尝鲜用户、复访率说明什么）\n"
+            "4. 3-5 条可执行的优化建议\n"
+            "要求：直接给结论，不要复述原始数字，建议要具体可落地。\n\n"
+            f"数据：\n{_json.dumps(compact, ensure_ascii=False, separators=(',', ':'))}"
+        )
+        try:
+            provider_id = await self.context.get_current_chat_provider_id(
+                body.get("umo") if isinstance(body, dict) else None
+            )
+            resp = await self.context.llm_generate(
+                chat_provider_id=provider_id,
+                prompt=prompt,
+                system_prompt="你是数据分析助手，输出简洁直接的中文分析，不要客套话。",
+            )
+            text = (getattr(resp, "completion_text", "") or "").strip()
+            return jsonify({"success": True, "text": text or "模型没有返回内容"})
+        except Exception as exc:
+            return jsonify({"success": False, "error": str(exc)[:300]})
