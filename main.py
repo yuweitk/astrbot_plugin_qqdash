@@ -47,9 +47,45 @@ class QQDashPlugin(WebApiMixin, Star):
 
     def _track(self, event: AstrMessageEvent, name: str) -> None:
         try:
-            store.track_command(name, str(event.get_sender_id()))
+            store.track_command(
+                name,
+                str(event.get_sender_id()),
+                group_id=self._group_id(event),
+                channel=self._channel(event),
+            )
         except Exception:
             pass
+
+    @staticmethod
+    def _group_id(event: AstrMessageEvent) -> str:
+        """取群 ID；私聊返回空串"""
+        try:
+            mo = getattr(event, "message_obj", None)
+            if mo is None:
+                return ""
+            gid = getattr(mo, "group_id", "") or ""
+            if not gid:
+                raw = getattr(mo, "raw_message", None)
+                gid = getattr(raw, "group_openid", "") or ""
+            return str(gid or "")
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _channel(event: AstrMessageEvent) -> str:
+        """会话类型：group / private"""
+        try:
+            mo = getattr(event, "message_obj", None)
+            if mo is None:
+                return ""
+            raw = getattr(mo, "raw_message", None)
+            if raw is not None and getattr(raw, "group_openid", None):
+                return "group"
+            if getattr(mo, "group_id", None):
+                return "group"
+            return "private"
+        except Exception:
+            return ""
 
     @staticmethod
     def _registered_commands() -> dict[str, str]:
@@ -945,15 +981,206 @@ class QQDashPlugin(WebApiMixin, Star):
 
     @filter.command("q统计")
     async def cmd_usage(self, event: AstrMessageEvent):
-        """q统计 — 查看指令与功能使用次数"""
+        """q统计 — 功能使用统计（多维）"""
         self._track(event, "q统计")
         stats = store.usage_stats(7)
-        lines = [self._mention(event) + f"\n📈 **功能使用统计**（累计 {stats['total']} 次）"]
-        for item in stats["ranking"][:12]:
-            lines.append(f"- `{item['command']}` 共 **{item['total']}** 次 · 今日 {item['today']} · {item['users']} 人")
-        if not stats["ranking"]:
-            lines.append("- 暂无记录")
-        await self._send_md(event, "\n".join(lines), [[self._btn("后台DAU", "qdash_dau", 1)]])
+        if not stats.get("ranking"):
+            await self._send_md(event, self._mention(event) + "\n📈 暂无统计数据")
+            return
+        lines = self._format_usage_stats(stats)
+        await self._send_md(
+            event,
+            "\n".join(lines),
+            [
+                [self._btn("🤖 AI 分析", "qdash_usage_ai", 1),
+                 self._btn("📊 30天", "qdash_usage30", 1)],
+                [self._btn("🔄 刷新", "qdash_usage", 2),
+                 self._btn("后台DAU", "qdash_dau", 2)],
+            ],
+        )
+
+    def _format_usage_stats(self, stats: dict[str, Any]) -> list[str]:
+        """把统计结果排成 markdown 卡片"""
+        days = stats.get("days", 7)
+        total = stats.get("total", 0)
+        lines = [f"📈 **功能使用统计**（近 {days} 天）", ""]
+        lines.append(f"- 累计调用：**{total}** 次")
+        lines.append(f"- 独立用户：**{stats.get('total_users', 0)}** 人")
+        lines.append(f"- 复访用户：**{stats.get('repeat_users', 0)}** 人（近 {days} 天用过 2 天以上）")
+
+        # 趋势
+        trend = stats.get("trend") or []
+        if trend:
+            vals = [t["count"] for t in trend]
+            mx = max(vals) or 1
+            bars = "".join(self._spark_char(v, mx) for v in vals)
+            lines.append("")
+            lines.append(f"**近 {days} 天趋势**")
+            lines.append(f"`{bars}`")
+            lines.append(f"最低 {min(vals)} · 最高 {max(vals)} · 日均 {sum(vals) / len(vals):.1f}")
+
+        # 活跃时段
+        hourly = stats.get("hourly") or {}
+        if any(hourly.values()):
+            peak = int(stats.get("peak_hour") or 0)
+            lines.append("")
+            lines.append(f"**活跃时段**（峰值 {peak}:00）")
+            rows = []
+            for start in (0, 6, 12, 18):
+                seg = [hourly.get(str(h), 0) for h in range(start, start + 6)]
+                mx = max(seg) or 1
+                bar = "".join(self._spark_char(v, mx) for v in seg)
+                rows.append(f"`{start:02d}-{start + 5:02d}` {bar}")
+            lines.extend(rows)
+
+        # 星期分布
+        weekday = stats.get("weekday") or {}
+        if any(weekday.values()):
+            names = "一二三四五六日"
+            mx = max(weekday.values()) or 1
+            line = " ".join(
+                f"{names[i]}{self._spark_char(weekday.get(str(i), 0), mx)}"
+                for i in range(7)
+            )
+            lines.append("")
+            lines.append(f"**星期分布**  {line}")
+
+        # 指令排行
+        lines.append("")
+        lines.append("**指令排行**")
+        for i, item in enumerate(stats.get("ranking", [])[:10], 1):
+            lines.append(
+                f"{i}. `{item['command']}` **{item['total']}** 次"
+                f" · 今日 {item['today']} · {item['users']} 人"
+            )
+
+        # 活跃用户
+        users = stats.get("active_users") or []
+        if users:
+            lines.append("")
+            lines.append("**活跃用户 Top5**")
+            for u in users[:5]:
+                lines.append(
+                    f"- `{u['short']}…` **{u['count']}** 次 · 用过 {u['distinct_commands']} 种功能"
+                )
+
+        # 群分布
+        groups = stats.get("top_groups") or []
+        if groups:
+            lines.append("")
+            lines.append("**活跃群 Top5**")
+            for g in groups[:5]:
+                lines.append(f"- `{g['group']}…` **{g['count']}** 次")
+
+        ch = stats.get("channels") or {}
+        if ch:
+            parts = [f"{'群聊' if k == 'group' else '私聊'} {v} 次" for k, v in ch.items()]
+            lines.append("")
+            lines.append("**会话类型**  " + " · ".join(parts))
+        return lines
+
+    @staticmethod
+    def _spark_char(value: int, maximum: int) -> str:
+        """把数值映射成方块字符，做简易柱状图"""
+        if not maximum:
+            return "▁"
+        blocks = "▁▂▃▄▅▆▇█"
+        idx = int(round((value / maximum) * (len(blocks) - 1)))
+        return blocks[max(0, min(idx, len(blocks) - 1))]
+
+    async def cmd_usage30(self, event: AstrMessageEvent):
+        """q统计30 — 近 30 天统计"""
+        self._track(event, "q统计30")
+        stats = store.usage_stats(30)
+        if not stats.get("ranking"):
+            await self._send_md(event, self._mention(event) + "\n📈 暂无统计数据")
+            return
+        lines = self._format_usage_stats(stats)
+        await self._send_md(
+            event,
+            "\n".join(lines),
+            [
+                [self._btn("🤖 AI 分析", "qdash_usage_ai", 1),
+                 self._btn("📈 7天", "qdash_usage", 1)],
+            ],
+        )
+
+    async def cmd_usage_ai(self, event: AstrMessageEvent):
+        """AI 分析使用行为"""
+        self._track(event, "AI分析")
+        stats = store.usage_stats(7)
+        if not stats.get("ranking"):
+            await self._send_md(event, self._mention(event) + "\n📈 暂无数据可分析")
+            return
+        await self._send_md(
+            event,
+            self._mention(event) + "\n🤖 正在分析使用行为，请稍候…",
+        )
+        prompt = self._build_usage_prompt(stats)
+        text = ""
+        try:
+            umo = str(getattr(event, "unified_msg_origin", "") or "")
+            provider_id = await self.context.get_current_chat_provider_id(umo)
+            resp = await self.context.llm_generate(
+                chat_provider_id=provider_id,
+                prompt=prompt,
+                system_prompt="你是数据分析助手，输出简洁直接的中文分析，不要客套话。",
+            )
+            text = getattr(resp, "completion_text", "") or str(resp)
+        except Exception as exc:
+            logger.warning(f"[QQDash] AI 分析失败：{exc}")
+            text = f"⚠️ 分析失败：{exc}"
+
+        text = (text or "").strip() or "模型没有返回内容"
+        await self._send_md(
+            event,
+            self._mention(event) + "\n🤖 **使用行为分析**\n\n" + text.strip(),
+            [[self._btn("🔄 重新分析", "qdash_usage_ai", 1),
+              self._btn("📈 看统计", "qdash_usage", 1)]],
+        )
+
+    @staticmethod
+    def _build_usage_prompt(stats: dict[str, Any]) -> str:
+        """把统计结果整理成给 AI 的结构化输入"""
+        import json as _json
+        # 只挑分析需要的字段，丢弃冗长明细，控制 token
+        compact = {
+            "days": stats.get("days"),
+            "total": stats.get("total"),
+            "total_users": stats.get("total_users"),
+            "repeat_users": stats.get("repeat_users"),
+            "peak_hour": stats.get("peak_hour"),
+            "peak_weekday": stats.get("peak_weekday"),
+            "channels": stats.get("channels"),
+            "trend": [t["count"] for t in (stats.get("trend") or [])],
+            "hourly": {k: v for k, v in (stats.get("hourly") or {}).items() if v},
+            "weekday": {k: v for k, v in (stats.get("weekday") or {}).items() if v},
+            "ranking": [
+                {
+                    "cmd": r["command"],
+                    "total": r["total"],
+                    "users": r["users"],
+                    "recent": r.get("recent", 0),
+                }
+                for r in (stats.get("ranking") or [])[:12]
+            ],
+            "active_users": [
+                {"id": u["short"], "n": u["count"], "cmds": u["distinct_commands"]}
+                for u in (stats.get("active_users") or [])[:8]
+            ],
+            "top_groups": (stats.get("top_groups") or [])[:5],
+        }
+        payload = _json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        return (
+            "你是数据分析助手。下面是 QQ 机器人近 7 天的功能使用统计（JSON）。\n"
+            "请分析用户的使用行为模式，输出简洁的中文报告，包含：\n"
+            "1. 整体活跃度（结合趋势、峰值时段、星期分布）\n"
+            "2. 热门功能与冷门功能，以及可能的冷门原因\n"
+            "3. 用户行为特征（重度用户 vs 尝鲜用户、复访率说明什么）\n"
+            "4. 3-5 条可执行的优化建议\n"
+            "要求：直接给结论，不要复述原始数字；每条建议要具体可落地。\n\n"
+            f"数据：\n{payload}"
+        )
 
     # ── 消息监听：本地 DAU 计数 ──
 
@@ -1061,6 +1288,12 @@ class QQDashPlugin(WebApiMixin, Star):
         admin_only = {"qdash_logout", "qdash_switch_dev_tip", "qdash_switch_bot_tip"}
         if action in admin_only and not event.is_admin():
             await self._send_md(event, self._mention(event) + "\n❌ 这个操作只有主人能点，查询按钮可以用")
+            return
+        if action == "qdash_usage_ai":
+            await self.cmd_usage_ai(event)
+            return
+        if action == "qdash_usage30":
+            await self.cmd_usage30(event)
             return
         fn = {
             "qdash_login": self.cmd_login,

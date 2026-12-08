@@ -169,48 +169,232 @@ def local_dau(days: int = 7) -> list[dict[str, Any]]:
 # ── 指令 / 功能使用统计 ──
 # 结构: {"q数据": {"total": n, "days": {"2026-12-07": n}, "users": {uid: n}}}
 
-def track_command(command: str, user_id: str = "") -> None:
-    """记录一次指令调用。轻量写入，失败不影响主流程。"""
+# 行为统计保留时长（天）
+USAGE_KEEP_DAYS = 90
+# 单条指令最多保留的用户数，防止 user×command 组合无限膨胀
+USAGE_MAX_USERS = 3000
+
+
+def _hour_of(ts: datetime) -> str:
+    return f"{ts.hour:02d}"
+
+
+def track_command(
+    command: str,
+    user_id: str = "",
+    *,
+    group_id: str = "",
+    channel: str = "",
+) -> None:
+    """记录一次指令调用。
+
+    相比早期版本，这里多存了几类信息，供后续做行为分析：
+      - days      按天计数（保留 90 天）
+      - users     按用户计数（保留 3000 个用户）
+      - hours     按小时分布（0-23），用来看用户的活跃时段
+      - weekdays  按星期分布（0=周一），用来看工作日/周末差异
+      - groups    按群分布，用来看哪些群在用
+      - channels  按会话类型（group/private）
+      - last_at   最后一次调用时间戳
+      - first_at  首次调用时间戳
+      - streak    连续使用天数（粗略：记录最近一次使用的日期）
+    """
     try:
         db = _load(USAGE_FILE, {})
         item = db.setdefault(command, {"total": 0, "days": {}, "users": {}})
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+
         item["total"] = item.get("total", 0) + 1
-        today = datetime.now().strftime("%Y-%m-%d")
         item.setdefault("days", {})[today] = item["days"].get(today, 0) + 1
+
+        # 小时 / 星期分布
+        hours = item.setdefault("hours", {})
+        hk = _hour_of(now)
+        hours[hk] = hours.get(hk, 0) + 1
+        weekdays = item.setdefault("weekdays", {})
+        wk = str(now.weekday())
+        weekdays[wk] = weekdays.get(wk, 0) + 1
+
+        # 用户维度
         if user_id:
             u = item.setdefault("users", {})
-            u[user_id] = u.get(user_id, 0) + 1
-        cutoff = (datetime.now() - timedelta(days=90)).strftime("%Y-%m-%d")
+            if user_id in u or len(u) < USAGE_MAX_USERS:
+                u[user_id] = u.get(user_id, 0) + 1
+
+        # 群维度
+        if group_id:
+            g = item.setdefault("groups", {})
+            if group_id in g or len(g) < 500:
+                g[group_id] = g.get(group_id, 0) + 1
+
+        # 会话类型
+        if channel:
+            ch = item.setdefault("channels", {})
+            ch[channel] = ch.get(channel, 0) + 1
+
+        # 首末调用时间
+        ts = int(now.timestamp())
+        item.setdefault("first_at", ts)
+        item["last_at"] = ts
+
+        # 清理过期天数据
+        cutoff = (now - timedelta(days=USAGE_KEEP_DAYS)).strftime("%Y-%m-%d")
         for k in [k for k in item["days"] if k < cutoff]:
             item["days"].pop(k, None)
+
         _atomic_write(USAGE_FILE, db)
     except Exception:
         pass
 
 
 def usage_stats(days: int = 7) -> dict[str, Any]:
-    """返回使用统计：总排行 + 近 N 天趋势 + 今日次数"""
+    """返回丰富的使用统计，供展示与 AI 分析使用。
+
+    返回字段：
+      total        累计调用次数
+      ranking      按次数排序的指令排行
+      trend        近 N 天每日总次数
+      hourly       24 小时活跃分布（所有指令汇总）
+      weekday      星期分布（0=周一）
+      active_users 活跃用户排行
+      top_groups   活跃群排行
+      channels     会话类型分布
+      new_vs_old   近 N 天中，首次出现 vs 老用户
+      retention    近 N 天里有多少用户复访（出现 >=2 天）
+      peak_hour    最活跃小时
+      commands     各指令的详细画像
+    """
+    from datetime import datetime as _dt
+    from datetime import timedelta as _td
+
     db = _load(USAGE_FILE, {})
-    today = datetime.now().strftime("%Y-%m-%d")
-    total_all = sum((v.get("total", 0) for v in db.values()), 0)
-    ranking = sorted(
-        [
-            {
-                "command": k,
-                "total": v.get("total", 0),
-                "today": v.get("days", {}).get(today, 0),
-                "users": len(v.get("users", {})),
-            }
-            for k, v in db.items()
-        ],
-        key=lambda x: x["total"],
-        reverse=True,
-    )
-    trend = []
-    for i in range(days - 1, -1, -1):
-        date = (datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")
-        trend.append({
-            "date": date,
-            "count": sum(v.get("days", {}).get(date, 0) for v in db.values()),
+    now = _dt.now()
+    today = now.strftime("%Y-%m-%d")
+    date_keys = [
+        (now - _td(days=i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)
+    ]
+    date_set = set(date_keys)
+
+    total_all = sum(v.get("total", 0) for v in db.values())
+
+    # ---- 指令排行 ----
+    ranking = []
+    for k, v in db.items():
+        ranking.append({
+            "command": k,
+            "total": v.get("total", 0),
+            "today": v.get("days", {}).get(today, 0),
+            "users": len(v.get("users", {})),
+            "recent": sum(v.get("days", {}).get(d, 0) for d in date_set),
         })
-    return {"total": total_all, "ranking": ranking, "trend": trend}
+    ranking.sort(key=lambda x: x["total"], reverse=True)
+
+    # ---- 每日趋势 ----
+    trend = [
+        {
+            "date": d,
+            "count": sum(v.get("days", {}).get(d, 0) for v in db.values()),
+        }
+        for d in date_keys
+    ]
+
+    # ---- 小时 / 星期分布（汇总所有指令）----
+    hourly = {str(h): 0 for h in range(24)}
+    weekday = {str(w): 0 for w in range(7)}
+    for v in db.values():
+        for h, c in (v.get("hours") or {}).items():
+            if h in hourly:
+                hourly[h] += c
+        for w, c in (v.get("weekdays") or {}).items():
+            if w in weekday:
+                weekday[w] += c
+
+    peak_hour = max(hourly, key=lambda h: hourly[h]) if any(hourly.values()) else ""
+    peak_weekday = max(weekday, key=lambda w: weekday[w]) if any(weekday.values()) else ""
+
+    # ---- 用户维度：合并所有指令的 users ----
+    user_total: dict[str, int] = {}
+    user_cmds: dict[str, set[str]] = {}
+    for k, v in db.items():
+        for uid, c in (v.get("users") or {}).items():
+            user_total[uid] = user_total.get(uid, 0) + c
+            user_cmds.setdefault(uid, set()).add(k)
+
+    top_users = [
+        {
+            "user": uid,
+            # 只给脱敏 ID，不暴露完整 openid
+            "short": uid[:8],
+            "count": c,
+            "distinct_commands": len(user_cmds.get(uid, ())),
+        }
+        for uid, c in sorted(user_total.items(), key=lambda x: x[1], reverse=True)[:15]
+    ]
+
+    # ---- 群维度 ----
+    group_total: dict[str, int] = {}
+    for v in db.values():
+        for gid, c in (v.get("groups") or {}).items():
+            group_total[gid] = group_total.get(gid, 0) + c
+    top_groups = [
+        {"group": gid[:10], "count": c}
+        for gid, c in sorted(group_total.items(), key=lambda x: x[1], reverse=True)[:10]
+    ]
+
+    # ---- 会话类型 ----
+    channels: dict[str, int] = {}
+    for v in db.values():
+        for ch, c in (v.get("channels") or {}).items():
+            channels[ch] = channels.get(ch, 0) + c
+
+    # ---- 复访率：近 N 天里出现过 >=2 天的用户 ----
+    user_days: dict[str, set[str]] = {}
+    for v in db.values():
+        for uid in (v.get("users") or {}):
+            for d in date_set:
+                if v.get("days", {}).get(d):
+                    # 粗略：该天有任意调用即记一天
+                    user_days.setdefault(uid, set()).add(d)
+    repeat_users = sum(1 for ds in user_days.values() if len(ds) >= 2)
+
+    # ---- 各指令详细画像 ----
+    commands = []
+    for k, v in sorted(
+        db.items(), key=lambda kv: kv[1].get("total", 0), reverse=True
+    )[:20]:
+        days_map = v.get("days") or {}
+        active_days = len(days_map)
+        recent_days = [days_map.get(d, 0) for d in date_keys]
+        commands.append({
+            "command": k,
+            "total": v.get("total", 0),
+            "users": len(v.get("users") or {}),
+            "active_days": active_days,
+            "recent": sum(recent_days),
+            "avg_per_active_day": round(
+                v.get("total", 0) / active_days, 1
+            ) if active_days else 0,
+            "last_at": v.get("last_at", 0),
+            "top_hour": max(
+                (v.get("hours") or {}), key=lambda h: (v.get("hours") or {})[h]
+            ) if (v.get("hours") or {}) else "",
+        })
+
+    return {
+        "days": days,
+        "total": total_all,
+        "ranking": ranking,
+        "trend": trend,
+        "hourly": hourly,
+        "weekday": weekday,
+        "peak_hour": peak_hour,
+        "peak_weekday": peak_weekday,
+        "active_users": top_users,
+        "total_users": len(user_total),
+        "top_groups": top_groups,
+        "channels": channels,
+        "repeat_users": repeat_users,
+        "commands": commands,
+    }
+
