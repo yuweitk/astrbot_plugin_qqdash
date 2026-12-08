@@ -26,6 +26,7 @@ from .core import store
 from .core.buttons import build_keyboard, group_buttons
 from .core.qq_api import QQBotAPI
 from .core.qmd import QQMarkdownSender, supports_markdown
+from .image_hosting import CosImageHosting, from_plugin_config
 from .core.scan_login import QQScanLogin, extract_login_creds, parse_login_developers
 
 from .web_api import WebApiMixin
@@ -39,7 +40,10 @@ class QQDashPlugin(WebApiMixin, Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context)
         self.config = config or {}
-        self.md_sender = QQMarkdownSender()
+        self._hosting = CosImageHosting(
+            from_plugin_config(self.config), tag="qqdash"
+        )
+        self.md_sender = QQMarkdownSender(self._hosting)
         self._login_clients: dict[str, QQScanLogin] = {}
         self._register_web_apis()
 
