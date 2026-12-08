@@ -267,12 +267,21 @@ class QQDashPlugin(WebApiMixin, Star):
             Image.fromFileSystem(path),
         ]))
         os.unlink(path)
+        # 扫完不用打字：直接点按钮完成确认
+        await self._send_md(
+            event,
+            self._mention(event) + "\n扫完后点下面的按钮即可（不用发指令）",
+            [
+                [self._btn("✅ 我扫完了", "qdash_confirm", 1)],
+                [self._btn("🔄 重新出码", "qdash_login", 2)],
+            ],
+        )
 
     @filter.command("QQ开放平台")
     async def cmd_openplatform(self, event: AstrMessageEvent):
         self._track(event, "QQ开放平台")
         s = store.masked_status()
-        head = self._mention(event) + "\n🛠️ **QQ 开放平台控制台**\n> 点按钮即可操作，带参数的按提示发指令"
+        head = self._mention(event) + "\n🛠️ **QQ 开放平台控制台**\n> 全部可点按钮操作，不需要打字"
         if s.get("logged_in"):
             head += f"\n✅ 已登录 · 当前绑定：{s.get('appid') or '未绑定'}"
         else:
@@ -345,8 +354,18 @@ class QQDashPlugin(WebApiMixin, Star):
         for i, d in enumerate(devs, 1):
             mark = " ✅当前" if str(d.get("id") or "") == current else ""
             lines.append(f"- {i}. 主体{i}{mark}")
-        lines.append("\n切换：`q切换主体 <序号>`")
-        await self._send_md(event, "\n".join(lines))
+        lines.append("\n直接点下面的按钮切换，不用打字")
+        # 每个主体一个按钮，点了就切
+        rows = [
+            [self._btn(
+                f"{i}. 主体{i}{' ✅' if str(d.get('id') or '') == current else ''}",
+                f"qdash_dev_{i}",
+                1,
+                style="primary" if str(d.get("id") or "") == current else "default",
+            )]
+            for i, d in enumerate(devs[:10], 1)
+        ]
+        await self._send_md(event, "\n".join(lines), rows)
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("q切换主体")
@@ -357,7 +376,11 @@ class QQDashPlugin(WebApiMixin, Star):
             return
         arg = event.message_str.strip().replace("q切换主体", "").strip()
         if not arg.isdigit():
-            await self._send_md(event, self._mention(event) + "\n用法：`q切换主体 <序号>`，先发 `q主体列表` 查看")
+            await self._send_md(
+                event,
+                self._mention(event) + "\n点下面按钮选主体",
+                [[self._btn("📋 主体列表", "qdash_developers", 1)]],
+            )
             return
         devs = await self._developers()
         idx = int(arg) - 1
@@ -370,7 +393,7 @@ class QQDashPlugin(WebApiMixin, Star):
             return
         await self._send_md(
             event,
-            self._mention(event) + f"\n✅ 已切换到主体{idx + 1}（本机映射，不显示名称/ID）\n机器人绑定已清空，请重新发送 `q机器人`",
+            self._mention(event) + f"\n✅ 已切换到主体{idx + 1}（本机映射，不显示名称/ID）\n机器人绑定已清空，点下面按钮重新拉取",
             [[self._btn("机器人列表", "qdash_bots", 1)]],
         )
 
@@ -381,7 +404,7 @@ class QQDashPlugin(WebApiMixin, Star):
         user_id = str(event.get_sender_id())
         login = self._login_clients.get(user_id)
         if not login:
-            await self._send_md(event, self._mention(event) + "\n❌ 没有进行中的登录，请先 `q登录`")
+            await self._confirm_by_stored_creds(event)
             return
         arg = event.message_str.strip().replace("q确认登录", "").strip()
         if arg:
@@ -413,7 +436,54 @@ class QQDashPlugin(WebApiMixin, Star):
             self._login_clients.pop(user_id, None)
             await self._send_md(event, self._mention(event) + f"\n❌ 登录失败：{res.get('error', '未知错误')}")
         else:
-            await self._send_md(event, self._mention(event) + "\n⏳ 等待扫码确认中，请扫码后重试")
+            await self._send_md(
+                event,
+                self._mention(event) + "\n⏳ 等待扫码确认中，扫完后点按钮",
+                [
+                    [self._btn("✅ 我扫完了", "qdash_confirm", 1)],
+                    [self._btn("🔄 重新出码", "qdash_login", 2)],
+                ],
+            )
+
+    async def _confirm_by_stored_creds(self, event: AstrMessageEvent) -> None:
+        """没有进行中的扫码会话时，尝试用已保存的凭据直接确认。
+
+        常见场景：扫码已完成、进程重启过，内存里的 login 对象丢了，
+        但 credentials.json 已经写好。这时不该让用户重新扫码。
+        """
+        if not store.creds_ready():
+            await self._send_md(
+                event,
+                self._mention(event) + "\n❌ 还没有登录记录，先扫码",
+                [[self._btn("📷 扫码登录", "qdash_login", 1)]],
+            )
+            return
+        apps = self._fetch_bot_apps()
+        if apps:
+            await self._send_md(
+                event,
+                self._mention(event) + "\n✅ 已经是登录状态，凭证在本机",
+                [
+                    [self._btn("🤖 机器人列表", "qdash_bots", 1)],
+                    [self._btn("📋 主体列表", "qdash_developers", 2)],
+                ],
+            )
+            return
+        await self._send_md(
+            event,
+            self._mention(event) + "\n⚠️ 本地有凭据但拉不到机器人，登录态可能已失效",
+            [
+                [self._btn("📷 重新扫码", "qdash_login", 1)],
+                [self._btn("📋 主体列表", "qdash_developers", 2)],
+            ],
+        )
+
+    def _fetch_bot_apps(self) -> list[dict[str, Any]]:
+        """取本地缓存的机器人列表（用于判断是否已有可用登录态）"""
+        try:
+            return self._bot_apps()
+        except Exception:
+            return []
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("q登出")
@@ -671,12 +741,20 @@ class QQDashPlugin(WebApiMixin, Star):
         arg = event.message_str.strip().replace("q切换机器人", "").strip()
         apps = self._bot_apps()
         if not apps:
-            await self._send_md(event, self._mention(event) + "\n❌ 请先发 `q机器人` 获取列表")
+            await self._send_md(
+                event,
+                self._mention(event) + "\n点下面按钮拉取机器人列表",
+                [[self._btn("🤖 机器人列表", "qdash_bots", 1)]],
+            )
             return
         try:
             idx = int(arg) - 1
         except ValueError:
-            await self._send_md(event, self._mention(event) + "\n❌ 用法：`q切换机器人 <序号>`")
+            await self._send_md(
+                event,
+                self._mention(event) + "\n点下面按钮选机器人",
+                [[self._btn("🤖 机器人列表", "qdash_bots", 1)]],
+            )
             return
         if not (0 <= idx < len(apps)):
             await self._send_md(event, self._mention(event) + f"\n❌ 序号需在 1~{len(apps)} 之间")
@@ -939,6 +1017,33 @@ class QQDashPlugin(WebApiMixin, Star):
             store.save_creds(saved)
             await self.cmd_botdata(event, days=7, appid=appid)
             return
+        # 主体选择按钮：qdash_dev_<序号>
+        m = re.fullmatch(r"qdash_dev_(\d+)", action)
+        if m:
+            if not event.is_admin():
+                await self._send_md(event, self._mention(event) + "\n❌ 切换主体只有主人能点")
+                return
+            devs = await self._developers()
+            idx = int(m.group(1)) - 1
+            if not (0 <= idx < len(devs)):
+                await self._send_md(event, self._mention(event) + "\n❌ 主体序号已失效，请重新点「主体列表」")
+                return
+            res = await self._switch_developer(str(devs[idx].get("id") or ""))
+            if not res.get("ok"):
+                await self._send_md(event, self._mention(event) + f"\n❌ {res.get('error', '切换失败')}")
+                return
+            await self._send_md(
+                event,
+                self._mention(event) + f"\n✅ 已切换到主体{idx + 1}\n机器人绑定已清空，点下面按钮重新拉取",
+                [[self._btn("🤖 机器人列表", "qdash_bots", 1)]],
+            )
+            return
+
+        # 确认登录按钮
+        if action == "qdash_confirm":
+            await self.cmd_confirm_login(event)
+            return
+
         m = re.fullmatch(r"qdash_dau_page_(\d+)_(\d+)", action)
         if m:
             await self.cmd_botdata(event, days=int(m.group(1)), page=int(m.group(2)))
@@ -964,12 +1069,26 @@ class QQDashPlugin(WebApiMixin, Star):
         if fn:
             await fn(event)
             return
-        tips = {
-            "qdash_switch_dev_tip": "切换主体：先发 `q主体列表` 看序号，再发 `q切换主体 <序号>`",
-            "qdash_switch_bot_tip": "切换机器人：先发 `q机器人` 看序号，再发 `q切换机器人 <序号>`；也可以直接点列表里的 DAU 按钮",
-            "qdash_confirm_tip": "扫码后发 `q确认登录` 完成登录",
-            "qdash_md_tip": "Markdown 测试：发 `qmd <内容>`，例如 `qmd **加粗**`",
+        tip_actions = {
+            "qdash_switch_dev_tip": (
+                "切换主体：点下面按钮直接选",
+                [[self._btn("📋 主体列表", "qdash_developers", 1)]],
+            ),
+            "qdash_switch_bot_tip": (
+                "切换机器人：点下面按钮直接选",
+                [[self._btn("🤖 机器人列表", "qdash_bots", 1)]],
+            ),
+            "qdash_confirm_tip": (
+                "扫码完成后点下面按钮确认",
+                [[self._btn("✅ 我扫完了", "qdash_confirm", 1)]],
+            ),
         }
-        tip = tips.get(action)
-        if tip:
-            await self._send_md(event, self._mention(event) + "\n" + tip)
+        if action in tip_actions:
+            text, rows = tip_actions[action]
+            await self._send_md(event, self._mention(event) + "\n" + text, rows)
+            return
+        if action == "qdash_md_tip":
+            await self._send_md(
+                event,
+                self._mention(event) + "\nMarkdown 测试：发 `qmd <内容>`，例如 `qmd **加粗**`",
+            )
