@@ -326,10 +326,15 @@ function broadcastSelection() {
 }
 
 function previewBroadcast() {
-  const content = $("bc-content").value;
+  const ta = $("bc-content");
+  const content = ta.value;
   $("bc-count").textContent = `${content.length} 字`;
+
+  const box = $("bc-live-preview");
+  if (!box) return;
+
   if (!content.trim() && !bcButtonRows.length) {
-    $("bc-preview").innerHTML = "暂无内容";
+    box.innerHTML = '<span class="hint">左边输入内容后，这里会实时显示效果</span>';
     return;
   }
   let html = content.trim()
@@ -337,35 +342,69 @@ function previewBroadcast() {
     : "";
   if (bcButtonRows.length) {
     html += `<div class="mb-preview-btns">${bcButtonRows.flat().map(b =>
-      `<span class="mb-preview-btn st${esc(b.style)}">${esc(b.label)}</span>`
+      `<span class="mb-preview-btn st${esc(b.style)}">${esc(b.label || "（未命名）")}</span>`
     ).join("")}</div>`;
   }
-  $("bc-preview").innerHTML = html;
+  box.innerHTML = html;
 }
 
+async function sendBroadcast() {
+  const content = $("bc-content").value;
+  if (!content.trim() && !bcButtonRows.length) {
+    $("bc-result").textContent = "请先输入广播内容或添加按钮";
+    return;
+  }
+  const sel = broadcastSelection();
+  if (!sel.total) { $("bc-result").textContent = "当前没有可发送的已知会话"; return; }
+  if (!confirm(`确认广播给 ${sel.users} 个私聊用户、${sel.groups} 个群？`)) return;
+  $("bc-result").textContent = "发送中…";
+  const r = await postPlugin("broadcast/send", {
+    content,
+    users: $("bc-users").checked,
+    groups: $("bc-groups").checked,
+    confirm: true,
+    buttons: bcButtonRows.flat(),
+  });
+  if (!r.success) { $("bc-result").textContent = "广播失败：" + (r.message || "未知错误"); return; }
+  const d = r.data || {};
+  const errors = (d.errors || []).length ? `<br><small>${esc(d.errors.join("；"))}</small>` : "";
+  $("bc-result").innerHTML = `✅ 已发送 <b>${d.sent || 0}</b> / ${d.total || 0}，失败 ${d.failed || 0}${errors}`;
+}
+
+$("btn-refresh-status").addEventListener("click", async () => {
+  $("status").textContent = "同步中…";
+  await loadStatus();
+});
+$("bc-content").addEventListener("input", previewBroadcast);
+$("btn-bc-send").addEventListener("click", sendBroadcast);
+$("bc-users").addEventListener("change", previewBroadcast);
+$("bc-groups").addEventListener("change", previewBroadcast);
+$("btn-refresh").addEventListener("click", () => { loadDau(); loadUsage(); });
+$("btn-usage-refresh").addEventListener("click", loadUsage);
+$("btn-usage-ai").addEventListener("click", runUsageAI);
+$("usage-days").addEventListener("change", loadUsage);
+$("days").addEventListener("change", loadDau);
+$("bot-picker").addEventListener("change", (e) => {
+  currentAppid = e.target.value || "";
+  const opt = e.target.selectedOptions[0];
+  currentBotName = opt ? String(opt.textContent).split(" · ")[0] : "";
+  loadDau();
+});
+
 /* ── 广播按钮编辑器 ──
- * 数据结构、动作类型、样式取值均复用 astrbot_plugin_qqofficial_buttons
- * （见 core/models.py 的 ACTION_TYPES / STYLE_VALUES / normalize_button）。
+ * 数据结构复用 astrbot_plugin_qqofficial_buttons 的 preset["rows"]：
+ *   {id, label, visited_label, style, action:{type,value}, permission}
  */
-
-// 动作类型：与官方插件 model 保持一致
 const BC_ACTION_TYPES = [
-  ["callback_command", "回调指令（点了执行某个指令）"],
+  ["callback_command", "回调指令（点了执行指令）"],
   ["link", "打开链接"],
-  ["command", "发送指令（用户可见）"],
-  ["input", "回填输入框"],
-  ["send_text", "发送文本（点了自动回复）"],
-  ["callback_text", "回调文本（静默回复）"],
-];
-// 样式：0=白 1=蓝 3=红 4=灰（官方 STYLE_VALUES）
-const BC_STYLES = [
-  [0, "白底"],
-  [1, "蓝色"],
-  [3, "红色"],
-  [4, "灰色"],
+  ["command", "发送指令"],
+  ["send_text", "自动回复文本"],
 ];
 
-// 二维数组，和官方 preset["rows"] 同构
+const BC_STYLES = [[0, "白底"], [1, "蓝色"], [3, "红色"], [4, "灰色"]];
+
+// 二维数组：[[btn, btn], [btn]]
 let bcButtonRows = [];
 
 function bcNewId(i) {
@@ -373,12 +412,11 @@ function bcNewId(i) {
 }
 
 function bcAddButton() {
-  const line = (bcButtonRows[bcButtonRows.length - 1] || []);
-  if (line.length >= 3) {
+  if (!bcButtonRows.length || bcButtonRows[bcButtonRows.length - 1].length >= 3) {
     bcButtonRows.push([]);
   }
-  const idx = bcButtonRows.length - 1;
-  bcButtonRows[idx].push({
+  const row = bcButtonRows[bcButtonRows.length - 1];
+  row.push({
     id: bcNewId(bcButtonRows.flat().length),
     label: "",
     visited_label: "",
@@ -387,40 +425,40 @@ function bcAddButton() {
     permission: { type: 2, user_ids: [], role_ids: [] },
   });
   bcRenderButtons();
+  previewBroadcast();
 }
 
 function bcRenderButtons() {
   const box = $("bc-btn-list");
+  if (!box) return;
   if (!bcButtonRows.length) {
-    box.innerHTML = '<span class="hint">还没有按钮，点「＋ 添加按钮」开始</span>';
+    box.innerHTML = '<span class="hint">还没有按钮。点「＋ 添加按钮」可以给这条广播加可点击的按钮。</span>';
     return;
   }
   let html = "";
   bcButtonRows.forEach((row, ri) => {
-    html += `<div class="bc-row">`;
-    html += `<span class="bc-row-tag">第${ri + 1}行</span>`;
+    html += `<div class="bc-row"><span class="bc-row-tag">第${ri + 1}行</span>`;
     row.forEach((b, bi) => {
-      const opts = BC_ACTION_TYPES.map(
+      const typeOpts = BC_ACTION_TYPES.map(
         ([v, t]) => `<option value="${v}"${b.action.type === v ? " selected" : ""}>${t}</option>`
       ).join("");
-      const styles = BC_STYLES.map(
+      const styleOpts = BC_STYLES.map(
         ([v, t]) => `<option value="${v}"${Number(b.style) === v ? " selected" : ""}>${t}</option>`
       ).join("");
-      html += `
-      <div class="bc-card">
-        <input class="bc-in bc-label" data-ri="${ri}" data-bi="${bi}" data-f="label"
+      html += `<div class="bc-card">
+        <input class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="label"
                placeholder="按钮文字" maxlength="20" value="${esc(b.label)}">
         <input class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="visited"
-               placeholder="点过之后显示的文字（可空）" maxlength="20" value="${esc(b.visited_label)}">
-        <select class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="type">${opts}</select>
+               placeholder="点后文字（可空）" maxlength="20" value="${esc(b.visited_label)}">
+        <select class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="type">${typeOpts}</select>
         <input class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="value"
-               placeholder="${b.action.type === "link" ? "https:// 开头" : "动作内容，如 qdash_dau"}"
+               placeholder="${b.action.type === "link" ? "https:// 开头" : "动作内容"}"
                value="${esc(b.action.value)}">
-        <select class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="style">${styles}</select>
+        <select class="bc-in" data-ri="${ri}" data-bi="${bi}" data-f="style">${styleOpts}</select>
         <button class="bc-del" data-ri="${ri}" data-bi="${bi}">删除</button>
       </div>`;
     });
-    html += `</div>`;
+    html += "</div>";
   });
   box.innerHTML = html;
   bcBindButtonInputs();
@@ -445,20 +483,41 @@ function bcBindButtonInputs() {
 function bcOnFieldChange(e) {
   const el = e.target;
   const ri = +el.dataset.ri, bi = +el.dataset.bi, f = el.dataset.f;
-  const b = bcButtonRows[ri][bi];
+  const b = bcButtonRows[ri] && bcButtonRows[ri][bi];
+  if (!b) return;
   if (f === "label") b.label = el.value;
   else if (f === "visited") b.visited_label = el.value;
-  else if (f === "type") {
-    b.action.type = el.value;
-    bcRenderButtons();
-  } else if (f === "value") b.action.value = el.value;
+  else if (f === "type") { b.action.type = el.value; bcRenderButtons(); }
+  else if (f === "value") b.action.value = el.value;
   else if (f === "style") b.style = Number(el.value);
   previewBroadcast();
 }
 
-/* Markdown 快捷插入 */
+/* ── 页面标签切换 ── */
+function switchPanel(name) {
+  document.querySelectorAll(".panel").forEach(el => {
+    el.classList.toggle("active", el.id === name);
+  });
+  document.querySelectorAll(".ptab").forEach(el => {
+    el.classList.toggle("active", el.dataset.panel === name);
+  });
+  try { localStorage.setItem("qqdash_panel", name); } catch (e) {}
+}
+
+document.querySelectorAll(".ptab").forEach(btn => {
+  btn.addEventListener("click", () => switchPanel(btn.dataset.panel));
+});
+
+// 恢复上次停留的页面
+try {
+  const savedPanel = localStorage.getItem("qqdash_panel");
+  if (savedPanel && document.getElementById(savedPanel)) switchPanel(savedPanel);
+} catch (e) {}
+
+/* ── Markdown 快捷插入 ── */
 function mbInsertAtCursor(text) {
   const ta = $("bc-content");
+  if (!ta) return;
   const start = ta.selectionStart ?? ta.value.length;
   const end = ta.selectionEnd ?? ta.value.length;
   ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
@@ -470,6 +529,7 @@ function mbInsertAtCursor(text) {
 
 function mbInsert(kind) {
   const ta = $("bc-content");
+  if (!ta) return;
   const sel = ta.value.slice(ta.selectionStart ?? 0, ta.selectionEnd ?? 0);
   const map = {
     h2: () => "## " + (sel || "标题") + "\n",
@@ -500,34 +560,11 @@ function mbInsert(kind) {
   if (out !== null && out !== undefined) mbInsertAtCursor(out);
 }
 
-/* ── 页面标签切换 ── */
-function switchPanel(name) {
-  document.querySelectorAll(".panel").forEach(el => {
-    el.classList.toggle("active", el.id === name);
-  });
-  document.querySelectorAll(".ptab").forEach(el => {
-    el.classList.toggle("active", el.dataset.panel === name);
-  });
-  try { localStorage.setItem("qqdash_panel", name); } catch (e) {}
-}
-
-document.querySelectorAll(".ptab").forEach(btn => {
-  btn.addEventListener("click", () => switchPanel(btn.dataset.panel));
-});
-
-// 恢复上次停留的页面
-try {
-  const saved = localStorage.getItem("qqdash_panel");
-  if (saved && document.getElementById(saved)) switchPanel(saved);
-} catch (e) {}
-
 document.querySelectorAll(".mb-btn").forEach(btn => {
-  btn.addEventListener("click", () => {
-    if (btn.dataset.ins === "button") bcAddButton();
-    else mbInsert(btn.dataset.ins);
-  });
+  btn.addEventListener("click", () => mbInsert(btn.dataset.ins));
 });
 
+$("btn-bc-add") && $("btn-bc-add").addEventListener("click", bcAddButton);
 $("btn-bc-clear") && $("btn-bc-clear").addEventListener("click", () => {
   if (!confirm("清空广播内容和按钮？")) return;
   $("bc-content").value = "";
@@ -536,49 +573,6 @@ $("btn-bc-clear") && $("btn-bc-clear").addEventListener("click", () => {
   previewBroadcast();
 });
 
-async function sendBroadcast() {
-  const content = $("bc-content").value;
-  if (!content.trim() && !bcButtonRows.length) {
-    $("bc-result").textContent = "请先输入广播内容或添加按钮";
-    return;
-  }
-  const sel = broadcastSelection();
-  if (!sel.total) { $("bc-result").textContent = "当前没有可发送的已知会话"; return; }
-  if (!confirm(`确认广播给 ${sel.users} 个私聊用户、${sel.groups} 个群？`)) return;
-  $("bc-result").textContent = "发送中…";
-  const r = await postPlugin("broadcast/send", {
-    content,
-    users: $("bc-users").checked,
-    groups: $("bc-groups").checked,
-    confirm: true,
-    buttons: bcButtonRows.flat(),
-  });
-  if (!r.success) { $("bc-result").textContent = "广播失败：" + (r.message || "未知错误"); return; }
-  const d = r.data || {};
-  const errors = (d.errors || []).length ? `<br><small>${esc(d.errors.join("；"))}</small>` : "";
-  $("bc-result").innerHTML = `✅ 已发送 <b>${d.sent || 0}</b> / ${d.total || 0}，失败 ${d.failed || 0}${errors}`;
-}
-
-$("btn-refresh-status").addEventListener("click", async () => {
-  $("status").textContent = "同步中…";
-  await loadStatus();
-});
-$("btn-bc-preview").addEventListener("click", previewBroadcast);
-$("bc-content").addEventListener("input", previewBroadcast);
-$("btn-bc-send").addEventListener("click", sendBroadcast);
-$("bc-users").addEventListener("change", previewBroadcast);
-$("bc-groups").addEventListener("change", previewBroadcast);
-$("btn-refresh").addEventListener("click", () => { loadDau(); loadUsage(); });
-$("btn-usage-refresh").addEventListener("click", loadUsage);
-$("btn-usage-ai").addEventListener("click", runUsageAI);
-$("usage-days").addEventListener("change", loadUsage);
-$("days").addEventListener("change", loadDau);
-$("bot-picker").addEventListener("change", (e) => {
-  currentAppid = e.target.value || "";
-  const opt = e.target.selectedOptions[0];
-  currentBotName = opt ? String(opt.textContent).split(" · ")[0] : "";
-  loadDau();
-});
 document.querySelectorAll(".tab").forEach(tab => {
   tab.addEventListener("click", () => {
     document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));

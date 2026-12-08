@@ -209,7 +209,16 @@ class WebApiMixin:
         return jsonify({"success": True, "message": f"已切换到主体{index}"})
 
     async def api_broadcast_targets(self):
-        return jsonify({"success": True, "data": await self.broadcast_targets()})
+        try:
+            data = await self.broadcast_targets()
+            return jsonify({"success": True, "data": data})
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            return jsonify({
+                "success": False,
+                "message": f"{type(exc).__name__}: {exc}",
+            })
 
     async def api_broadcast_send(self):
         body = await request.get_json(silent=True) or {}

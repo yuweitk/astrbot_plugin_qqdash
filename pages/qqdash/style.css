@@ -235,3 +235,52 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 
 /* 面板内的卡片去掉重复外边距，避免层层嵌套留白 */
 .card-flat { margin-top: 0; }
+
+/* ── 广播编辑器（v2 左右分栏） ── */
+.mb-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+@media (max-width: 780px) {
+  .mb-two-col { grid-template-columns: 1fr; }
+}
+.mb-editor-side textarea {
+  width: 100%;
+  min-height: 220px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(127,127,127,0.28);
+  background: rgba(255,255,255,0.04);
+  color: inherit;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+.bc-live {
+  min-height: 220px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px dashed rgba(127,127,127,0.28);
+  background: rgba(127,127,127,0.04);
+  overflow-y: auto;
+}
+.mb-group-label {
+  font-size: 12px;
+  opacity: 0.55;
+  padding: 5px 6px 5px 0;
+  white-space: nowrap;
+}
+.mb-add-btn {
+  float: right;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 5px;
+  border: 1px solid #4c9aff;
+  background: rgba(76,154,255,0.12);
+  color: #4c9aff;
+}
+.mb-add-btn:hover { background: #4c9aff; color: #fff; }

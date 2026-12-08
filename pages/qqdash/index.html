@@ -135,34 +135,46 @@
       <!-- 可视化编辑器 -->
       <div class="md-builder">
         <div class="mb-toolbar">
+          <span class="mb-group-label">插入内容</span>
           <button class="mb-btn" data-ins="h2">标题</button>
-          <button class="mb-btn" data-ins="bold"><b>B</b> 加粗</button>
-          <button class="mb-btn" data-ins="italic"><i>I</i> 斜体</button>
-          <button class="mb-btn" data-ins="code">`代码`</button>
+          <button class="mb-btn" data-ins="bold"><b>加粗</b></button>
+          <button class="mb-btn" data-ins="italic">斜体</button>
+          <button class="mb-btn" data-ins="code">代码</button>
           <button class="mb-btn" data-ins="quote">引用</button>
+          <button class="mb-btn" data-ins="list">列表</button>
           <button class="mb-btn" data-ins="divider">分割线</button>
-          <button class="mb-btn" data-ins="list">列表项</button>
-          <button class="mb-btn" data-ins="link">链接</button>
           <button class="mb-btn" data-ins="at">@艾特</button>
+          <button class="mb-btn" data-ins="link">链接</button>
           <button class="mb-btn" data-ins="image">图片</button>
-          <button class="mb-btn accent" data-ins="button">＋按钮</button>
+        </div>
+
+        <div class="mb-two-col">
+          <div class="mb-editor-side">
+            <div class="mb-sec-head">编辑内容 <small>点上方按钮插入，或直接输入</small></div>
+            <textarea id="bc-content" rows="12" placeholder="在这里写广播内容&#10;&#10;点上面的「标题」「加粗」等按钮会自动插入格式符号"></textarea>
+          </div>
+          <div class="mb-preview-side">
+            <div class="mb-sec-head">实时预览 <small>群里大致长这样</small></div>
+            <div id="bc-live-preview" class="bc-live"></div>
+          </div>
         </div>
 
         <div class="mb-sec">
-          <div class="mb-sec-head">已插入的按钮 <small>点击可编辑 / 删除</small></div>
-          <div id="bc-btn-list" class="mb-btn-list"><span class="hint">还没有按钮</span></div>
+          <div class="mb-sec-head">
+            按钮 <small>可选，最多 3 个一行</small>
+            <button class="mb-add-btn" id="btn-bc-add">＋ 添加按钮</button>
+          </div>
+          <div id="bc-btn-list" class="mb-btn-list">
+            <span class="hint">还没有按钮。点「＋ 添加按钮」可以给这条广播加可点击的按钮。</span>
+          </div>
         </div>
 
-        <textarea id="bc-content" rows="10" placeholder="点上面的按钮插入内容，或直接在这里编辑&#10;（生成的是 QQ 官方 markdown，支持 标题/加粗/列表/@艾特）"></textarea>
-
         <div class="row">
-          <button id="btn-bc-preview" class="ghost">预览</button>
-          <button id="btn-bc-clear" class="ghost">清空</button>
           <button id="btn-bc-send" class="primary">确认广播</button>
+          <button id="btn-bc-clear" class="ghost">清空</button>
           <span class="hint" id="bc-count">0 字</span>
         </div>
       </div>
-      <div id="bc-preview" class="result"></div>
       <div id="bc-result" class="result"></div>
     </section>
     </div>
