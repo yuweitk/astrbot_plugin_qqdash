@@ -299,12 +299,21 @@ class QQMarkdownSender:
             or getattr(raw, "id", None)
             or ""
         )
-        if message_id:
+        event_id = str(getattr(raw, "event_id", None) or "")
+        # 按钮点击是 Interaction 事件，必须用 event_id 回包；
+        # 用 msg_id 会被 QQ 拒绝（40034024 请求参数msg_id无效或越权）。
+        # 注意按钮事件里 message_id 也存在，所以必须先判断 event_id。
+        is_interaction = False
+        try:
+            is_interaction = bool(event.is_button_interaction())
+        except Exception:
+            is_interaction = bool(event_id)
+        if is_interaction and event_id:
+            payload["event_id"] = event_id
+        elif message_id:
             payload["msg_id"] = message_id
-        else:
-            event_id = str(getattr(raw, "event_id", None) or "")
-            if event_id:
-                payload["event_id"] = event_id
+        elif event_id:
+            payload["event_id"] = event_id
 
         if keyboard and keyboard.get("content", {}).get("rows"):
             payload["keyboard"] = keyboard
@@ -321,7 +330,13 @@ class QQMarkdownSender:
             text = str(exc)
             retryable = any(
                 key in text
-                for key in ("40034027", "不能回复消息", "msg_id", "事件不能回复")
+                for key in (
+                    "40034027",
+                    "40034024",
+                    "不能回复消息",
+                    "msg_id",
+                    "事件不能回复",
+                )
             )
             if not retryable:
                 logger.error(f"[老婆MD] 发送失败：{text[:200]}")
