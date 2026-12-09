@@ -178,22 +178,33 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 .mb-btn-list { display: flex; flex-direction: column; gap: 8px; }
 
 .bc-row {
-  display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap;
+  display: flex; align-items: flex-start; gap: 8px;
+  flex-wrap: wrap; min-width: 0;
   padding: 8px; border: 1px dashed rgba(127,127,127,0.25); border-radius: 8px;
+  box-sizing: border-box;
 }
-.bc-row-tag { font-size: 11px; opacity: 0.55; padding-top: 8px; min-width: 44px; }
+.bc-row-tag {
+  font-size: 11px; opacity: 0.55; padding-top: 8px;
+  flex: 0 0 44px; min-width: 0;
+}
 .bc-card {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
   padding: 8px; border-radius: 6px; background: rgba(127,127,127,0.06);
-  min-width: 260px; flex: 1;
+  /* 关键：允许收缩，不再用固定 min-width */
+  flex: 1 1 220px; min-width: 0; max-width: 100%;
+  box-sizing: border-box;
 }
 .bc-in {
+  width: 100%; min-width: 0; box-sizing: border-box;
   padding: 5px 8px; font-size: 12px; border-radius: 5px;
   border: 1px solid rgba(127,127,127,0.25);
   background: rgba(255,255,255,0.04); color: inherit;
+  overflow: hidden; text-overflow: ellipsis;
 }
 .bc-del {
-  grid-column: span 2; padding: 4px; font-size: 12px; cursor: pointer;
+  grid-column: 1 / -1; padding: 4px; font-size: 12px; cursor: pointer;
   border-radius: 5px; border: 1px solid rgba(255,90,90,0.4);
   background: transparent; color: #ff6b6b;
 }
@@ -328,3 +339,27 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 .md-preview a { color: #1685d9; text-decoration: underline; }
 .md-preview hr { border: 0; border-top: 1px solid #e3e6ea; margin: 10px 0; }
 .md-preview ol { margin: 4px 0 4px 20px; padding: 0; }
+
+/* ── 防止溢出：grid / flex 子项默认 min-width:auto 会被内容撑破 ── */
+.mb-two-col > * { min-width: 0; }
+.mb-btn-list { min-width: 0; }
+.bc-live { min-width: 0; overflow-x: hidden; }
+.md-preview { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.md-preview pre, .md-preview code { max-width: 100%; overflow-x: auto; }
+.mb-editor-side, .mb-preview-side { min-width: 0; }
+.mb-editor-side textarea { width: 100%; box-sizing: border-box; }
+
+/* 窄屏：按钮卡片改单列，避免两列挤在一起看不清 */
+@media (max-width: 560px) {
+  .bc-card { grid-template-columns: 1fr; flex: 1 1 100%; }
+  .bc-row-tag { flex: 1 1 100%; padding-top: 0; }
+}
+
+/* 按钮预览条也不许撑破 */
+.mb-preview-btns { min-width: 0; }
+.mb-preview-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
