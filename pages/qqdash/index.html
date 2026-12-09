@@ -22,7 +22,6 @@
       <button class="ptab active" data-panel="p-login">🔑 登录</button>
       <button class="ptab" data-panel="p-dau">📊 DAU</button>
       <button class="ptab" data-panel="p-usage">📈 功能统计</button>
-      <button class="ptab" data-panel="p-broadcast">📢 广播</button>
       <button class="ptab" data-panel="p-md">🧪 MD 实测</button>
     </nav>
 
@@ -123,87 +122,7 @@
     </section>
     </div>
 
-    <div class="panel" id="p-broadcast">
-      <section class="card card-flat" id="broadcast-card">
-      <h2>广播 <small>仅 WebUI 确认发送</small></h2>
-      <p class="src-note" id="bc-targets">加载广播目标中…</p>
-      <div class="row compact">
-        <label><input type="checkbox" id="bc-users" checked /> 私聊用户</label>
-        <label><input type="checkbox" id="bc-groups" checked /> 群</label>
-        <span class="hint">只覆盖机器人实际记录过的会话</span>
-      </div>
-      <!-- 可视化编辑器 -->
-      <div class="md-builder">
-        <div class="mb-two-col">
-          <div class="mb-editor-side">
-            <div class="mb-sec-head">Markdown 消息正文 <small>支持 QQ 蓝字指令、艾特、子频道</small></div>
-            <textarea id="bc-content" rows="14" maxlength="4500"
-              placeholder="# 更新通知&#10;**今晚 22:00** 维护&#10;- 请提前保存"></textarea>
-            <small class="mb-hint">
-              用 <code>{{at}}</code> 艾特发起者；预览支持蓝字指令、艾特与子频道标签，悬停查看说明，表情显示为占位。
-            </small>
-            <div class="row compact">
-              <button type="button" id="insert-mention" class="ghost">插入艾特</button>
-            </div>
-
-            <details class="command-insert">
-              <summary>插入蓝字快捷指令</summary>
-              <div class="field-grid">
-                <label class="wide">
-                  <span>点击行为</span>
-                  <select id="command-tag-type">
-                    <option value="input">填入输入框（用户确认后发送）</option>
-                    <option value="enter">直接发送（群聊不支持）</option>
-                  </select>
-                </label>
-                <label class="wide">
-                  <span>指令内容</span>
-                  <input id="command-tag-text" maxlength="100" placeholder="例如：/插件菜单" />
-                </label>
-                <label>
-                  <span>显示文字（可选）</span>
-                  <input id="command-tag-show" maxlength="100" placeholder="例如：查看更多功能" />
-                </label>
-                <label>
-                  <span>引用当前消息</span>
-                  <select id="command-tag-reference">
-                    <option value="false">不引用</option>
-                    <option value="true">引用</option>
-                  </select>
-                </label>
-                <div class="wide">
-                  <button type="button" id="insert-command-tag" class="ghost">插入到光标处</button>
-                </div>
-              </div>
-            </details>
-          </div>
-          <div class="mb-preview-side">
-            <div class="mb-sec-head">实时预览 <small>群里大致长这样</small></div>
-            <div id="bc-live-preview" class="bc-live md-preview"></div>
-          </div>
-        </div>
-
-        <div class="mb-sec">
-          <div class="mb-sec-head">
-            按钮 <small>可选，每行最多 3 个</small>
-            <button class="mb-add-btn" id="btn-bc-add">＋ 添加按钮</button>
-          </div>
-          <div id="bc-btn-list" class="mb-btn-list">
-            <span class="hint">还没有按钮。点「＋ 添加按钮」可以给这条广播加可点击的按钮。</span>
-          </div>
-        </div>
-
-        <div class="row">
-          <button id="btn-bc-send" class="primary">确认广播</button>
-          <button id="btn-bc-clear" class="ghost">清空</button>
-          <span class="hint" id="bc-count">0 字</span>
-        </div>
-      </div>
-      <div id="bc-result" class="result"></div>
-    </section>
-    </div>
-
-    <div class="panel" id="p-md">
+<div class="panel" id="p-md">
       <section class="card card-flat">
       <h2>Markdown 实测 <small>发送一段 MD，查看机器人返回效果</small></h2>
       <textarea id="md-content" rows="5" placeholder="输入 markdown 内容，例如：&#10;**标题**&#10;- 列表项&#10;&#10;按钮语法：按钮[点我,qdash_dau,2,true,1]"></textarea>
@@ -216,6 +135,6 @@
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>
-  <script type="module" src="./app.js?v=266f8323"></script>
+  <script type="module" src="./app.js?v=bab78ee1"></script>
 </body>
 </html>
