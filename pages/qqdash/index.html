@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>QQ 开放平台控制台</title>
-  <link rel="stylesheet" href="./style.css?v=20261207i" />
+  <link rel="stylesheet" href="./style.css?v=c2e26392" />
 </head>
 <body>
   <div class="wrap">
@@ -134,34 +134,58 @@
       </div>
       <!-- 可视化编辑器 -->
       <div class="md-builder">
-        <div class="mb-toolbar">
-          <span class="mb-group-label">插入内容</span>
-          <button class="mb-btn" data-ins="h2">标题</button>
-          <button class="mb-btn" data-ins="bold"><b>加粗</b></button>
-          <button class="mb-btn" data-ins="italic">斜体</button>
-          <button class="mb-btn" data-ins="code">代码</button>
-          <button class="mb-btn" data-ins="quote">引用</button>
-          <button class="mb-btn" data-ins="list">列表</button>
-          <button class="mb-btn" data-ins="divider">分割线</button>
-          <button class="mb-btn" data-ins="at">@艾特</button>
-          <button class="mb-btn" data-ins="link">链接</button>
-          <button class="mb-btn" data-ins="image">图片</button>
-        </div>
-
         <div class="mb-two-col">
           <div class="mb-editor-side">
-            <div class="mb-sec-head">编辑内容 <small>点上方按钮插入，或直接输入</small></div>
-            <textarea id="bc-content" rows="12" placeholder="在这里写广播内容&#10;&#10;点上面的「标题」「加粗」等按钮会自动插入格式符号"></textarea>
+            <div class="mb-sec-head">Markdown 消息正文 <small>支持 QQ 蓝字指令、艾特、子频道</small></div>
+            <textarea id="bc-content" rows="14" maxlength="4500"
+              placeholder="# 更新通知&#10;**今晚 22:00** 维护&#10;- 请提前保存"></textarea>
+            <small class="mb-hint">
+              用 <code>{{at}}</code> 艾特发起者；预览支持蓝字指令、艾特与子频道标签，悬停查看说明，表情显示为占位。
+            </small>
+            <div class="row compact">
+              <button type="button" id="insert-mention" class="ghost">插入艾特</button>
+            </div>
+
+            <details class="command-insert">
+              <summary>插入蓝字快捷指令</summary>
+              <div class="field-grid">
+                <label class="wide">
+                  <span>点击行为</span>
+                  <select id="command-tag-type">
+                    <option value="input">填入输入框（用户确认后发送）</option>
+                    <option value="enter">直接发送（群聊不支持）</option>
+                  </select>
+                </label>
+                <label class="wide">
+                  <span>指令内容</span>
+                  <input id="command-tag-text" maxlength="100" placeholder="例如：/插件菜单" />
+                </label>
+                <label>
+                  <span>显示文字（可选）</span>
+                  <input id="command-tag-show" maxlength="100" placeholder="例如：查看更多功能" />
+                </label>
+                <label>
+                  <span>引用当前消息</span>
+                  <select id="command-tag-reference">
+                    <option value="false">不引用</option>
+                    <option value="true">引用</option>
+                  </select>
+                </label>
+                <div class="wide">
+                  <button type="button" id="insert-command-tag" class="ghost">插入到光标处</button>
+                </div>
+              </div>
+            </details>
           </div>
           <div class="mb-preview-side">
             <div class="mb-sec-head">实时预览 <small>群里大致长这样</small></div>
-            <div id="bc-live-preview" class="bc-live"></div>
+            <div id="bc-live-preview" class="bc-live md-preview"></div>
           </div>
         </div>
 
         <div class="mb-sec">
           <div class="mb-sec-head">
-            按钮 <small>可选，最多 3 个一行</small>
+            按钮 <small>可选，每行最多 3 个</small>
             <button class="mb-add-btn" id="btn-bc-add">＋ 添加按钮</button>
           </div>
           <div id="bc-btn-list" class="mb-btn-list">
@@ -192,6 +216,6 @@
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>
-  <script type="module" src="./app.js?v=20261207i"></script>
+  <script type="module" src="./app.js?v=266f8323"></script>
 </body>
 </html>

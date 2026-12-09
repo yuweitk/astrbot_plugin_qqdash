@@ -1,3 +1,5 @@
+import { renderMarkdown, commandMarkdown } from "./md-preview.js";
+
 const bridge = window.AstrBotPluginPage;
 const $ = (id) => document.getElementById(id);
 await bridge.ready();
@@ -279,52 +281,6 @@ async function runUsageAI() {
 
 let bcTargets = { users: 0, groups: 0 };
 
-function inlineMd(text) {
-  return esc(text)
-    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>");
-}
-
-function renderMarkdownPreview(src) {
-  const lines = String(src || "").split("\n");
-  const out = [];
-  let inList = false;
-  for (const raw of lines) {
-    const line = raw.trimEnd();
-    const list = line.match(/^\s*[-*]\s+(.*)$/);
-    if (list) {
-      if (!inList) { out.push("<ul>"); inList = true; }
-      out.push(`<li>${inlineMd(list[1])}</li>`);
-      continue;
-    }
-    if (inList) { out.push("</ul>"); inList = false; }
-    if (/^###\s+/.test(line)) { out.push(`<h3>${inlineMd(line.replace(/^###\s+/, ""))}</h3>`); continue; }
-    if (/^##\s+/.test(line)) { out.push(`<h2>${inlineMd(line.replace(/^##\s+/, ""))}</h2>`); continue; }
-    if (/^#\s+/.test(line)) { out.push(`<h1>${inlineMd(line.replace(/^#\s+/, ""))}</h1>`); continue; }
-    if (/^>\s?/.test(line)) { out.push(`<blockquote>${inlineMd(line.replace(/^>\s?/, ""))}</blockquote>`); continue; }
-    if (!line) { out.push("<br>"); continue; }
-    out.push(`<p>${inlineMd(line)}</p>`);
-  }
-  if (inList) out.push("</ul>");
-  return out.join("");
-}
-
-async function loadBroadcastTargets() {
-  const r = await getPlugin("broadcast/targets");
-  if (!r.success) {
-    $("bc-targets").textContent = "读取广播目标失败：" + (r.message || "未知错误");
-    return;
-  }
-  bcTargets = r.data || {};
-  $("bc-targets").textContent = `可发送：${bcTargets.users || 0} 个私聊用户 / ${bcTargets.groups || 0} 个群（仅已记录会话）`;
-}
-
-function broadcastSelection() {
-  const users = $("bc-users").checked ? (bcTargets.users || 0) : 0;
-  const groups = $("bc-groups").checked ? (bcTargets.groups || 0) : 0;
-  return { users, groups, total: users + groups };
-}
-
 function previewBroadcast() {
   const ta = $("bc-content");
   const content = ta.value;
@@ -337,15 +293,19 @@ function previewBroadcast() {
     box.innerHTML = '<span class="hint">左边输入内容后，这里会实时显示效果</span>';
     return;
   }
-  let html = content.trim()
-    ? `<div class="md-preview">${renderMarkdownPreview(content)}</div>`
-    : "";
+  // 预览用按钮插件的 renderMarkdown，支持 QQ 蓝字指令/艾特/子频道/表情占位
+  renderMarkdown(box, { content: content });
   if (bcButtonRows.length) {
-    html += `<div class="mb-preview-btns">${bcButtonRows.flat().map(b =>
-      `<span class="mb-preview-btn st${esc(b.style)}">${esc(b.label || "（未命名）")}</span>`
-    ).join("")}</div>`;
+    const btns = document.createElement("div");
+    btns.className = "mb-preview-btns";
+    for (const b of bcButtonRows.flat()) {
+      const span = document.createElement("span");
+      span.className = `mb-preview-btn st${b.style}`;
+      span.textContent = b.label || "（未命名）";
+      btns.append(span);
+    }
+    box.append(btns);
   }
-  box.innerHTML = html;
 }
 
 async function sendBroadcast() {
@@ -493,6 +453,37 @@ function bcOnFieldChange(e) {
   previewBroadcast();
 }
 
+/* ── 正文插入（照搬按钮插件的逻辑） ── */
+function insertAtCursor(text) {
+  const ta = $("bc-content");
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+  const caret = start + text.length;
+  ta.selectionStart = ta.selectionEnd = caret;
+  ta.focus();
+  previewBroadcast();
+}
+
+$("insert-mention") && $("insert-mention").addEventListener("click", () => {
+  insertAtCursor("{{at}}");
+});
+
+$("insert-command-tag") && $("insert-command-tag").addEventListener("click", () => {
+  const type = $("command-tag-type").value;
+  const text = $("command-tag-text").value.trim();
+  const show = $("command-tag-show").value.trim();
+  const reference = $("command-tag-reference").value === "true";
+  try {
+    if (!text) throw new Error("先填写指令内容。");
+    const tag = commandMarkdown(type, text, show, reference);
+    insertAtCursor(tag);
+    $("bc-result").textContent = "";
+  } catch (err) {
+    $("bc-result").textContent = err.message || String(err);
+  }
+});
+
 /* ── 页面标签切换 ── */
 function switchPanel(name) {
   document.querySelectorAll(".panel").forEach(el => {
@@ -515,54 +506,6 @@ try {
 } catch (e) {}
 
 /* ── Markdown 快捷插入 ── */
-function mbInsertAtCursor(text) {
-  const ta = $("bc-content");
-  if (!ta) return;
-  const start = ta.selectionStart ?? ta.value.length;
-  const end = ta.selectionEnd ?? ta.value.length;
-  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
-  const caret = start + text.length;
-  ta.selectionStart = ta.selectionEnd = caret;
-  ta.focus();
-  previewBroadcast();
-}
-
-function mbInsert(kind) {
-  const ta = $("bc-content");
-  if (!ta) return;
-  const sel = ta.value.slice(ta.selectionStart ?? 0, ta.selectionEnd ?? 0);
-  const map = {
-    h2: () => "## " + (sel || "标题") + "\n",
-    bold: () => "**" + (sel || "加粗") + "**",
-    italic: () => "*" + (sel || "斜体") + "*",
-    code: () => "`" + (sel || "代码") + "`",
-    quote: () => "> " + (sel || "引用") + "\n",
-    divider: () => "\n---\n",
-    list: () => "- " + (sel || "列表项") + "\n",
-    at: () => {
-      const uid = prompt("要 @ 的用户 openid（可留空占位）", "");
-      return uid === null ? null : "<@" + (uid || "openid") + ">";
-    },
-    link: () => {
-      const url = prompt("链接地址（https:// 开头）", "https://");
-      return url ? "[" + (sel || "链接") + "](" + url + ")" : null;
-    },
-    image: () => {
-      const url = prompt("图片地址（https:// 开头）", "https://");
-      if (!url) return null;
-      const w = prompt("宽度 px（可留空）", "300");
-      return `![图片${w ? " #" + w + "px" : ""}](${url})`;
-    },
-  };
-  const fn = map[kind];
-  if (!fn) return;
-  const out = fn();
-  if (out !== null && out !== undefined) mbInsertAtCursor(out);
-}
-
-document.querySelectorAll(".mb-btn").forEach(btn => {
-  btn.addEventListener("click", () => mbInsert(btn.dataset.ins));
-});
 
 $("btn-bc-add") && $("btn-bc-add").addEventListener("click", bcAddButton);
 $("btn-bc-clear") && $("btn-bc-clear").addEventListener("click", () => {

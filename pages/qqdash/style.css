@@ -284,3 +284,47 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
   color: #4c9aff;
 }
 .mb-add-btn:hover { background: #4c9aff; color: #fff; }
+
+/* ── 蓝字指令插入面板（照搬 astrbot_plugin_qqofficial_buttons 的样式） ── */
+.field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.field-grid .wide { grid-column: 1 / -1; }
+.field-grid label { display: block; }
+.field-grid label > span {
+  display: block; margin-bottom: 6px;
+  font-size: 11px; font-weight: 700; opacity: 0.62;
+}
+.field-grid input, .field-grid select {
+  width: 100%; padding: 8px 10px; font-size: 12px;
+  border: 1px solid rgba(127,127,127,0.28); border-radius: 8px;
+  background: rgba(255,255,255,0.04); color: inherit;
+}
+.field-grid input:focus, .field-grid select:focus {
+  outline: 0; border-color: #4c9aff;
+}
+
+.command-insert {
+  margin-top: 10px; padding: 12px;
+  border: 1px solid rgba(127,127,127,0.25); border-radius: 10px;
+}
+.command-insert summary { cursor: pointer; color: #4c9aff; font-size: 13px; }
+.command-insert[open] summary { margin-bottom: 14px; }
+
+.mb-hint { display: block; margin-top: 6px; font-size: 11px; opacity: 0.6; line-height: 1.6; }
+.mb-hint code { padding: 1px 4px; border-radius: 4px; background: rgba(127,127,127,0.15); }
+/* QQ 专有标签在预览里的样子（照搬按钮插件） */
+.md-preview .qq-tag-preview {
+  color: #1685d9;
+  cursor: help;
+  white-space: pre-wrap;
+  padding: 0 2px;
+}
+.md-preview code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #eef1f5;
+  font-size: 12px;
+}
+.md-preview img { max-width: 100%; border-radius: 6px; }
+.md-preview a { color: #1685d9; text-decoration: underline; }
+.md-preview hr { border: 0; border-top: 1px solid #e3e6ea; margin: 10px 0; }
+.md-preview ol { margin: 4px 0 4px 20px; padding: 0; }
