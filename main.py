@@ -236,24 +236,50 @@ class QQDashPlugin(WebApiMixin, Star):
 
     @staticmethod
     def _source_commands() -> set[str]:
-        """扫描各插件源码里的 @filter.command("xxx") 指令名（含 alias）。
+        """获取本机器人全部指令名（含别名）。
 
-        带插件目录签名缓存：新装/更新插件后自动重新扫描，无需重启。
+        优先用 AstrBot 运行时注册表 star_handlers_registry——它是权威来源，
+        插件装卸后自动更新，不需要重启也不用扫文件。
+        注册表不可用（如在独立进程里调用）时才退回扫描源码。
+
+        带插件目录签名缓存，兜底扫描路径下新装插件也能自动生效。
         """
         sig = QQDashPlugin._plugins_signature()
         cache = getattr(QQDashPlugin, "_cmd_cache", None)
         cached_sig = getattr(QQDashPlugin, "_cmd_cache_sig", None)
         if cache is not None and cached_sig == sig:
             return cache
+
         names: set[str] = set()
+
+        # ── 首选：运行时注册表（权威，含所有已加载插件）──
+        try:
+            from astrbot.core.star.filter.command import CommandFilter
+            from astrbot.core.star.star_handler import star_handlers_registry
+
+            for handler in star_handlers_registry:
+                if not getattr(handler, "enabled", True):
+                    continue
+                for flt in getattr(handler, "event_filters", []) or []:
+                    if isinstance(flt, CommandFilter):
+                        try:
+                            names.update(
+                                str(n) for n in flt.get_complete_command_names() if n
+                            )
+                        except Exception:
+                            continue
+        except Exception:
+            pass
+
+        # ── 兜底：始终合并源码扫描结果 ──
+        # 注册表在某些场景（独立进程、刚加载）可能只含部分插件，
+        # 与源码扫描取并集最稳妥：多出来的都是真实 @filter.command 指令。
         try:
             import re as _re
             from pathlib import Path as _P
 
             plugins_dir = _P(__file__).resolve().parent.parent
-            # 主指令名
             pat = _re.compile(r'@filter\.command\(\s*["\']([^"\']{1,20})["\']')
-            # alias / aliases 列表
             pat_alias = _re.compile(
                 r'@filter\.command\([^)]*?(?:alias|aliases)\s*=\s*[\{\[\(]([^\)\]\}]{0,300})'
             )
@@ -276,6 +302,7 @@ class QQDashPlugin(WebApiMixin, Star):
                         names.add(s.group(1))
         except Exception:
             pass
+
         QQDashPlugin._cmd_cache = names
         QQDashPlugin._cmd_cache_sig = sig
         return names
