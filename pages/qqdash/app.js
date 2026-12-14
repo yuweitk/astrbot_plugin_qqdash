@@ -294,7 +294,9 @@ function stopWebLoginPoll() {
 }
 
 function closeWebLogin() {
-  stopWebLoginPoll();
+  // 只隐藏弹窗，不停止轮询：
+  // 用户可能先关掉弹窗再去扫码，若此时停掉轮询，
+  // 登录成功后顶部状态栏不会更新（表现为「扫码了但还是未登录」）。
   const m = $("web-login-qr");
   if (m) m.hidden = true;
 }
@@ -325,9 +327,16 @@ async function startWebLogin() {
         const p = await getPlugin("login/poll");
         const st = p?.data?.status || "";
         if (st === "logged_in") {
-          if (tip) tip.textContent = "✅ 登录成功";
           stopWebLoginPoll();
-          setTimeout(() => { closeWebLogin(); refreshLoginBar(); loadOverview(); }, 800);
+          if (tip) tip.textContent = "✅ 登录成功";
+          // 先刷新状态栏，再关弹窗；不放进 setTimeout，
+          // 避免关闭弹窗时中断后续刷新导致顶部仍显示未登录。
+          await refreshLoginBar();
+// 页面可见时每 15 秒同步一次登录态：
+// 覆盖扫码成功、群内登录、凭证过期等各种时机，避免顶部状态滞后。
+setInterval(() => { if (!document.hidden) refreshLoginBar(); }, 15000);
+          await loadOverview();
+          setTimeout(() => { closeWebLogin(); }, 600);
         } else if (st === "failed") {
           if (tip) tip.textContent = "❌ 登录失败，请重新获取二维码";
           stopWebLoginPoll();
