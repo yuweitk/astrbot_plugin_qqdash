@@ -502,8 +502,19 @@ class WebApiMixin:
 
     @staticmethod
     async def api_logout():
-        store.clear_creds(WebApiMixin._req_user_id())
-        return jsonify({"success": True, "message": "已清除本地登录凭证"})
+        uid = WebApiMixin._req_user_id()
+        raw = store._load_raw()
+        own = ((raw.get("users") or {}).get(uid) or {}).get("accounts") or {}
+        # 自己的账号池为空但界面显示已登录 → 说明是回退借用别人的凭证
+        borrowed = not own and bool(store.load_creds(uid).get("uin"))
+        if borrowed:
+            return jsonify({
+                "success": True,
+                "borrowed": True,
+                "message": "当前是借用群内登录状态，WebUI 没有自己的凭证",
+            })
+        store.clear_creds(uid)
+        return jsonify({"success": True, "borrowed": False, "message": "已清除本地登录凭证"})
 
     @staticmethod
     async def api_bind_bot():

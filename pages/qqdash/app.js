@@ -352,12 +352,46 @@ setInterval(() => { if (!document.hidden) refreshLoginBar(); }, 15000);
   }
 }
 
+// 轻提示：登出等操作需要给用户明确反馈
+function toast(text) {
+  if (!text) return;
+  let el = document.getElementById("qd-toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "qd-toast";
+    el.style.cssText =
+      "position:fixed;left:50%;bottom:36px;transform:translateX(-50%);" +
+      "z-index:9999;max-width:88%;padding:10px 18px;border-radius:10px;" +
+      "background:rgba(24,28,36,.92);color:#fff;font-size:14px;line-height:1.5;" +
+      "text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.28);" +
+      "transition:opacity .2s ease;opacity:0;pointer-events:none";
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.style.opacity = "1";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.opacity = "0"; }, 2600);
+}
+
 async function doWebLogout() {
   try {
-    await postPlugin("logout", {});
+    const r = await postPlugin("logout", {});
+    if (!r || r.success === false) {
+      toast(r?.message || "登出失败");
+      return;
+    }
+    // 回退状态下登出的是「借用来的」凭证，本地并没有自己的账号，
+    // 需要明确告知，否则用户会以为没反应。
+    if (r.borrowed) {
+      toast("当前是借用群内登录状态，WebUI 没有自己的凭证；请在群里发 q登出");
+    } else {
+      toast(r.message || "已登出");
+    }
     closeWebLogin();
     await refreshLoginBar();
-  } catch (e) { /* ignore */ }
+  } catch (e) {
+    toast("登出失败：" + (e.message || e));
+  }
 }
 
 function bindLoginBar() {
