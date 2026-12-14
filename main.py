@@ -105,15 +105,35 @@ class QQDashPlugin(WebApiMixin, Star):
                             result.setdefault(str(name), module)
         return result
 
+    @staticmethod
+    def _registered_command_list() -> list[str]:
+        """当前进程内所有插件已注册的指令名（含别名）。
+
+        只在插件运行期调用才有数据——AstrBot 的注册表是加载插件时才填充的，
+        所以不能放在 core/store.py 里由外部直接调用。
+        """
+        try:
+            return sorted(QQDashPlugin._registered_commands().keys())
+        except Exception:
+            return []
+
     def _track_global_command(self, event: AstrMessageEvent) -> None:
-        """记录其他插件指令；QQDash 自己的指令仍由原有 _track 记录。"""
+        """记录其它插件的指令调用。
+
+        要点：
+        1. 本钩子优先级已提到最高，确保在其它插件 stop_event 之前执行；
+        2. 先按「已注册 command 名」精确匹配；
+        3. 匹配不到但用户确实带了指令前缀（/ ! 等）的，记为「其它:xxx」，
+           这样正则类插件、平台侧指令也能进统计，不再被静默丢弃。
+        """
         try:
             parts = [
                 str(getattr(part, "text", "") or "")
                 for part in event.get_messages()
                 if isinstance(part, Plain)
             ]
-            text = "".join(parts).strip() or event.get_message_str().strip()
+            raw = ("".join(parts).strip() or event.get_message_str().strip())
+            text = raw
             consumed = ""
             try:
                 consumed = str(event.get_extra("_consumed_wake_prefix") or "")
@@ -134,7 +154,52 @@ class QQDashPlugin(WebApiMixin, Star):
                     if "astrbot_plugin_qqdash" in module:
                         return
                     store.track_command(name, str(event.get_sender_id()))
+                    self._mark_tracked(event)
                     return
+            # 兜底：带前缀却没匹配到注册指令，说明是平台指令或非 command 型插件
+            if re.match(r"^[/#／!！.。]", raw):
+                head = re.split(r"\s+", text)[0][:12]
+                store.track_command(f"其它:{head}", str(event.get_sender_id()))
+                self._mark_tracked(event)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _mark_tracked(event: AstrMessageEvent) -> None:
+        """标记这条消息已统计，避免事后兜底重复记录。"""
+        try:
+            event.set_extra("_qdash_tracked", True)
+        except Exception:
+            pass
+
+    @filter.event_message_type(
+        EventMessageType.GROUP_MESSAGE | EventMessageType.PRIVATE_MESSAGE,
+        priority=-1000,  # 最低优先级：在所有插件之后执行，兜住关键词类指令
+    )
+    async def on_message_after(self, event: AstrMessageEvent):
+        """事后兜底：被其它插件 stop 掉、且没被前面规则识别的消息，也算一次指令调用。
+
+        这样像「抽老婆」这种无前缀关键词触发的插件（走 event_message_type +
+        自己 match 关键词，不注册 CommandFilter）也能进统计。
+        """
+        try:
+            if getattr(event, "event_kind", "message") != "message":
+                return
+            if event.get_extra("_qdash_tracked"):
+                return
+            if not event.is_stopped():
+                return  # 没被任何插件消费 → 普通聊天，不计
+            text = (event.get_message_str() or "").strip()
+            if not text:
+                return
+            text = re.sub(r"^\[At:[^\]]+\]\s*", "", text)
+            text = re.sub(r"^@\S+\s*", "", text)
+            text = re.sub(r"^[/#／!！.。]+\s*", "", text).strip()
+            if not text:
+                return
+            head = re.split(r"\s+", text)[0][:12]
+            store.track_command(f"插件响应:{head}", str(event.get_sender_id()))
+            self._mark_tracked(event)
         except Exception:
             pass
 
@@ -852,7 +917,7 @@ class QQDashPlugin(WebApiMixin, Star):
     async def cmd_usage(self, event: AstrMessageEvent):
         """q统计 — 功能使用统计（多维）"""
         self._track(event, "q统计")
-        stats = store.usage_stats(7)
+        stats = store.usage_stats(7, self._registered_command_list())
         if not stats.get("ranking"):
             await self._send_md(event, self._mention(event) + "\n📈 暂无统计数据")
             return
@@ -960,7 +1025,7 @@ class QQDashPlugin(WebApiMixin, Star):
     async def cmd_usage30(self, event: AstrMessageEvent):
         """q统计30 — 近 30 天统计"""
         self._track(event, "q统计30")
-        stats = store.usage_stats(30)
+        stats = store.usage_stats(30, self._registered_command_list())
         if not stats.get("ranking"):
             await self._send_md(event, self._mention(event) + "\n📈 暂无统计数据")
             return
@@ -977,7 +1042,7 @@ class QQDashPlugin(WebApiMixin, Star):
     async def cmd_usage_ai(self, event: AstrMessageEvent):
         """AI 分析使用行为"""
         self._track(event, "AI分析")
-        stats = store.usage_stats(7)
+        stats = store.usage_stats(7, self._registered_command_list())
         if not stats.get("ranking"):
             await self._send_md(event, self._mention(event) + "\n📈 暂无数据可分析")
             return
@@ -1053,7 +1118,10 @@ class QQDashPlugin(WebApiMixin, Star):
 
     # ── 消息监听：本地 DAU 计数 ──
 
-    @filter.event_message_type(EventMessageType.GROUP_MESSAGE | EventMessageType.PRIVATE_MESSAGE)
+    @filter.event_message_type(
+        EventMessageType.GROUP_MESSAGE | EventMessageType.PRIVATE_MESSAGE,
+        priority=1000,  # 最高优先级：必须早于其它插件执行，否则会被 stop_event 拦掉
+    )
     async def on_message(self, event: AstrMessageEvent):
         if getattr(event, "event_kind", "message") != "message":
             return
@@ -1069,7 +1137,7 @@ class QQDashPlugin(WebApiMixin, Star):
 
     # ── 按钮回调 ──
 
-    @filter.button_action()
+    @filter.button_action(priority=1000)
     async def on_any_action(self, event: AstrMessageEvent):
         """记录所有非 QQDash 按钮点击，供全局功能统计使用。"""
         interaction = event.get_button_interaction()

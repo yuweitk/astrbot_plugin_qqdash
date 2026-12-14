@@ -183,6 +183,7 @@ async function loadUsage() {
     renderHourly(d.hourly || {}, d.peak_hour);
     renderWeekday(d.weekday || {});
     renderRanking(d.ranking);
+    bindRankingControls();
     renderUsers(d.active_users || []);
     renderGroups(d.top_groups || []);
   } catch (e) {
@@ -236,13 +237,56 @@ function renderWeekday(weekday) {
   }).join("");
 }
 
+let _rankingAll = [];
+let _rankingShown = 1e9;   // 默认全部显示，低频指令（如抽老婆）也能直接看到
+
 function renderRanking(ranking) {
-  const max = ranking[0].total || 1;
-  $("usage").innerHTML = ranking.slice(0, 12).map(x =>
+  // 全量渲染 + 可展开：不再只显示前 12 条，
+  // 低频指令也能通过「显示全部 / 搜索」找到，不会被高频指令挤掉。
+  _rankingAll = ranking || [];
+  const box = $("usage");
+  const keyword = ($("usage-search")?.value || "").trim().toLowerCase();
+  const matched = keyword
+    ? _rankingAll.filter(x => String(x.command).toLowerCase().includes(keyword))
+    : _rankingAll;
+  const shown = keyword ? matched : matched.slice(0, _rankingShown);
+  const max = _rankingAll.length ? (_rankingAll[0].total || 1) : 1;
+
+  if (!matched.length) {
+    box.innerHTML = `<div class="usage-row">${keyword ? "没有匹配的指令" : "-"}</div>`;
+    updateRankingMore(matched.length, shown.length, !!keyword);
+    return;
+  }
+  box.innerHTML = shown.map(x =>
     `<div class="usage-row"><span class="usage-name">${esc(x.command)}</span>
       <div class="usage-bar"><i style="width:${Math.round(x.total / max * 100)}%"></i></div>
       <span class="usage-num">${x.total} <small>今日${x.today} · ${x.users}人</small></span></div>`
   ).join("");
+  updateRankingMore(matched.length, shown.length, !!keyword);
+}
+
+function updateRankingMore(total, shown, searching) {
+  const btn = $("usage-more");
+  if (!btn) return;
+  if (searching || shown >= total) { btn.style.display = "none"; return; }
+  btn.style.display = "";
+  btn.textContent = `显示全部（共 ${total} 项，当前 ${shown}）`;
+}
+
+function bindRankingControls() {
+  const more = $("usage-more");
+  if (more && !more._bound) {
+    more._bound = true;
+    more.addEventListener("click", () => {
+      _rankingShown = _rankingAll.length;
+      renderRanking(_rankingAll);
+    });
+  }
+  const search = $("usage-search");
+  if (search && !search._bound) {
+    search._bound = true;
+    search.addEventListener("input", () => renderRanking(_rankingAll));
+  }
 }
 
 function renderUsers(users) {

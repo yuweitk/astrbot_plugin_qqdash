@@ -342,6 +342,8 @@ class WebApiMixin:
             days = max(1, min(90, int(request.args.get("days", 7))))
         except (TypeError, ValueError):
             days = 7
+        # 注意：这里是 staticmethod，没有 self，指令表由 store 自行从注册表取；
+        # 取不到时退化为「只显示有记录的指令」，不会让整个接口报错。
         return jsonify({"success": True, "source": "本插件指令/按钮调用计数", "data": store.usage_stats(days)})
 
     async def api_usage_ai(self):
@@ -356,7 +358,7 @@ class WebApiMixin:
         except (TypeError, ValueError):
             days = 7
 
-        stats = store.usage_stats(days)
+        stats = store.usage_stats(days, self._registered_command_list())
         if not stats.get("ranking"):
             return jsonify({"success": False, "error": "暂无数据可分析"})
 

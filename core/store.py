@@ -248,7 +248,36 @@ def track_command(
         pass
 
 
-def usage_stats(days: int = 7) -> dict[str, Any]:
+def _all_registered_commands() -> list[str]:
+    """从 AstrBot 注册表取出所有已注册的指令名（含别名）。
+
+    用于让统计面板展示「全量功能清单」：即使某指令一次都没被调用，
+    也能出现在排行里（次数为 0），不会被高频指令挤掉。
+    取不到注册表时返回空列表，统计退化为「只显示有记录的指令」。
+    """
+    names: set[str] = set()
+    try:
+        from astrbot.core.star.filter.command import CommandFilter
+        from astrbot.core.star.star_handler import star_handlers_registry
+
+        for handler in star_handlers_registry:
+            if not getattr(handler, "enabled", True):
+                continue
+            for flt in getattr(handler, "event_filters", []) or []:
+                if not isinstance(flt, CommandFilter):
+                    continue
+                try:
+                    for name in flt.get_complete_command_names():
+                        if name:
+                            names.add(str(name))
+                except Exception:
+                    continue
+    except Exception:
+        return []
+    return sorted(names)
+
+
+def usage_stats(days: int = 7, known_commands: list[str] | None = None) -> dict[str, Any]:
     """返回丰富的使用统计，供展示与 AI 分析使用。
 
     返回字段：
@@ -279,16 +308,37 @@ def usage_stats(days: int = 7) -> dict[str, Any]:
     total_all = sum(v.get("total", 0) for v in db.values())
 
     # ---- 指令排行 ----
+    # 先收集所有「已注册」指令，再与调用记录合并：
+    # 这样调用 0 次的指令也会出现在排行里（标为 0），不会被高频指令淹没，
+    # 也便于发现「注册了但没人用」的功能。
     ranking = []
+    seen_cmds: set[str] = set()
     for k, v in db.items():
+        seen_cmds.add(k)
         ranking.append({
             "command": k,
             "total": v.get("total", 0),
             "today": v.get("days", {}).get(today, 0),
             "users": len(v.get("users", {})),
             "recent": sum(v.get("days", {}).get(d, 0) for d in date_set),
+            "registered": False,
         })
-    ranking.sort(key=lambda x: x["total"], reverse=True)
+    for name in (known_commands if known_commands is not None else _all_registered_commands()):
+        if name in seen_cmds:
+            for item in ranking:
+                if item["command"] == name:
+                    item["registered"] = True
+                    break
+            continue
+        ranking.append({
+            "command": name,
+            "total": 0,
+            "today": 0,
+            "users": 0,
+            "recent": 0,
+            "registered": True,
+        })
+    ranking.sort(key=lambda x: (-x["total"], x["command"]))
 
     # ---- 每日趋势 ----
     trend = [
