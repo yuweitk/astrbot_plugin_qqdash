@@ -19,12 +19,10 @@
     </header>
 
     <nav class="page-tabs">
-      <button class="ptab active" data-panel="p-login">🔑 登录</button>
-      <button class="ptab" data-panel="p-overview">📊 数据总览</button>
+      <button class="ptab active" data-panel="p-overview">📊 数据总览</button>
       <button class="ptab" data-panel="p-noti">🔔 平台通知</button>
       <button class="ptab" data-panel="p-white">🛡️ IP 白名单</button>
       <button class="ptab" data-panel="p-events">📡 事件订阅</button>
-      <button class="ptab" data-panel="p-dau">📈 DAU</button>
       <button class="ptab" data-panel="p-usage">🧮 功能统计</button>
       <button class="ptab" data-panel="p-md">🧪 MD 实测</button>
     </nav>
@@ -70,53 +68,6 @@
         <div class="row"><button id="btn-events-refresh" class="primary">刷新</button></div>
         <div id="events-list" class="list">加载中…</div>
       </section>
-    </div>
-
-    <div class="panel active" id="p-login">
-      <section class="card card-flat" id="login-card">
-      <h2>登录状态</h2>
-      <div id="status" class="status">加载中…</div>
-      <div class="row">
-        <button id="btn-refresh-status" class="ghost">刷新登录状态</button>
-        <span class="hint">扫码后点这里，或等待自动同步</span>
-      </div>
-      <div class="row">
-        <label>开发者主体 <select id="dev-picker"><option value="">加载中…</option></select></label>
-        <button id="btn-switch-dev" class="ghost">切换主体</button>
-        <span class="hint">仅显示本机序号，不显示姓名/ID</span>
-      </div>
-      <div class="row">
-        <button id="btn-login" class="primary">扫码登录</button>
-        <button id="btn-logout" class="ghost">清除登录</button>
-        <span class="hint">凭证仅存服务器本地 · 扫码在 QQ 开放平台官方页面完成</span>
-      </div>
-      <div id="login-tip" class="tip" hidden></div>
-      <div id="login-qr" class="qr-box" hidden></div>
-    </section>
-
-    <section class="card card-flat">
-      <h2>机器人列表 <small>来源：QQ 开放平台</small></h2>
-      <div id="bots" class="list">—</div>
-    </section></div>
-
-    <div class="panel" id="p-dau">
-      <section class="card card-flat">
-      <div class="section-head">
-        <h2>DAU 趋势</h2>
-        <div class="tabs">
-          <button class="tab active" data-src="backend">后台报表</button>
-          <button class="tab" data-src="local">本地统计</button>
-        </div>
-      </div>
-      <p class="src-note" id="src-note">来源：QQ 开放平台运营数据（上行消息人数）</p>
-      <div class="row compact">
-        <label>机器人 <select id="bot-picker"><option value="">加载中…</option></select></label>
-        <label>天数 <select id="days"><option>7</option><option>14</option><option>30</option></select></label>
-        <button id="btn-refresh" class="primary">刷新</button>
-      </div>
-      <div id="chart" class="chart"></div>
-      <table id="dau-table"><thead></thead><tbody></tbody></table>
-    </section>
     </div>
 
     <div class="panel" id="p-usage">
@@ -192,6 +143,6 @@
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>
-  <script type="module" src="./app.a600a9cd.js"></script>
+  <script type="module" src="./app.d3d8cddf.js"></script>
 </body>
 </html>

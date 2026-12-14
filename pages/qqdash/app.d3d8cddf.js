@@ -2,10 +2,6 @@ const bridge = window.AstrBotPluginPage;
 const $ = (id) => document.getElementById(id);
 await bridge.ready();
 
-let currentSrc = "backend";
-let currentAppid = "";
-let currentBotName = "";
-let loginPollTimer = null;
 
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
@@ -72,98 +68,6 @@ async function getPlugin(endpoint, params) {
   }
   return last || { success: false, message: "接口无响应" };
 }
-
-async function loadStatus() {
-  try {
-    const r = await getPlugin("status");
-    const s = statusOf(r);
-    const badge = $("badge");
-    const loggedIn = !!s.logged_in;
-    const ready = s.ready !== false;
-    badge.textContent = !loggedIn ? "未登录" : (ready ? "已登录" : "凭证不完整");
-    badge.className = "badge " + (loggedIn && ready ? "on" : "off");
-    $("status").innerHTML = loggedIn
-      ? `<div class="kv"><span>UIN</span><b>${esc(s.uin)}</b></div>
-         <div class="kv"><span>开发者</span><b>${esc(s.developer_id)}</b></div>
-         <div class="kv"><span>AppID</span><b>${esc(s.appid || '未绑定')}</b></div>
-         <div class="kv"><span>登录时间</span><b>${esc(s.saved_at)}</b></div>
-         ${ready ? "" : '<div class="kv"><span>提示</span><b>新版凭证不完整，请重新扫码登录</b></div>'}`
-      : "尚未登录。请在机器人私聊中发送 <code>q登录</code> 扫码，或在下方点击扫码登录查看提示。";
-    if (loggedIn) { loadBots(); loadDevelopers(); }
-  } catch (e) {
-    $("status").textContent = "加载失败：" + e.message;
-  }
-}
-
-async function loadBots() {
-  try {
-    const r = await getPlugin("bots");
-    if (!r.success) { $("bots").textContent = r.message || "读取失败"; return; }
-    const bots = r.data || [];
-    $("bots").innerHTML = bots.length
-      ? bots.map(b => `<div class="bot"><span class="bot-name">${esc(b.name)}</span><code>${esc(b.appid)}</code><span class="bot-status">${esc(b.status)}</span></div>`).join("")
-      : "暂无机器人";
-    const picker = $("bot-picker");
-    picker.innerHTML = bots.length
-      ? bots.map(b => `<option value="${esc(b.appid)}">${esc(b.name)} · ${esc(b.appid)}</option>`).join("")
-      : '<option value="">暂无机器人</option>';
-    currentAppid = r.current_appid || (bots.find(b => b.appid) || {}).appid || "";
-    currentBotName = (bots.find(b => b.appid === currentAppid) || {}).name || "";
-    if (currentAppid) picker.value = currentAppid;
-  } catch (e) { $("bots").textContent = "加载失败：" + e.message; }
-}
-
-async function loadDevelopers() {
-  try {
-    const r = await getPlugin("developers");
-    const picker = $("dev-picker");
-    if (!r.success) { picker.innerHTML = `<option value="">${esc(r.message || "读取失败")}</option>`; return; }
-    const devs = r.data || [];
-    picker.innerHTML = devs.length
-      ? devs.map(d => `<option value="${d.index}">主体${d.index}${d.current ? "（当前）" : ""}</option>`).join("")
-      : '<option value="">无主体</option>';
-    const cur = devs.find(d => d.current);
-    if (cur) picker.value = String(cur.index);
-  } catch (e) { $("dev-picker").innerHTML = '<option value="">加载失败</option>'; }
-}
-
-function renderChart(rows) {
-  const chart = $("chart");
-  const table = $("dau-table");
-  if (!rows || !rows.length) { chart.textContent = "暂无数据"; table.innerHTML = ""; return; }
-  const key = currentSrc === "backend" ? "dau" : "dau";
-  const vals = rows.map(r => Number(r[key]) || 0);
-  const max = Math.max(...vals, 1);
-  chart.innerHTML = rows.map((r, i) => {
-    const h = Math.max(4, Math.round(vals[i] / max * 100));
-    return `<div class="bar-wrap" title="${esc(r.date)}: ${vals[i]}"><div class="bar" style="height:${h}%"></div><span>${esc(String(r.date).slice(5))}</span></div>`;
-  }).join("");
-  const cols = currentSrc === "backend"
-    ? ["date", "dau", "messages", "groups", "friends"]
-    : ["date", "dau", "groups", "messages"];
-  const labels = { date: "日期", dau: currentSrc === "backend" ? "上行人数(DAU)" : "活跃用户(DAU)", messages: "消息量", groups: "群数", friends: "好友数" };
-  table.innerHTML = `<thead><tr>${cols.map(c => `<th>${labels[c]}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${cols.map(c => `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody>`;
-}
-
-async function loadDau() {
-  const days = $("days").value;
-  const src = currentSrc === "backend" ? "backend-dau" : "local-dau";
-  const params = { days };
-  if (currentSrc === "backend" && currentAppid) params.appid = currentAppid;
-  $("src-note").textContent = currentSrc === "backend"
-    ? `来源：QQ 开放平台运营数据（上行消息人数） · ${esc(currentBotName || "当前机器人")}`
-    : "来源：本插件本地消息事件统计（去重用户数）";
-  try {
-    const r = await getPlugin(src, params);
-    if (!r.success) { $("chart").textContent = r.message; return; }
-    if (r.appid) currentAppid = r.appid;
-    if (r.bot_name) currentBotName = r.bot_name;
-    renderChart(r.data);
-  } catch (e) { $("chart").textContent = "加载失败：" + e.message; }
-}
-
-let usageDays = 7;
-let lastUsage = null;
 
 async function loadUsage() {
   const daysEl = $("usage-days");
@@ -445,92 +349,6 @@ bindOverviewTabs();
 
 
 
-document.querySelectorAll(".tab").forEach(tab => {
-  tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-    tab.classList.add("active");
-    currentSrc = tab.dataset.src;
-    loadDau();
-  });
-});
-
-$("btn-logout").addEventListener("click", async () => {
-  stopLoginPoll();
-  $("login-qr").hidden = true;
-  await postPlugin("logout", {});
-  await loadStatus();
-});
-
-$("btn-switch-dev").addEventListener("click", async () => {
-  const index = Number($("dev-picker").value || 0);
-  if (!index) { $("status").textContent = "请先选择主体序号"; return; }
-  try {
-    const r = await postPlugin("switch-developer", { index });
-    if (!r.success) { $("status").textContent = r.message || "切换失败"; return; }
-    await loadStatus();
-    await loadBots();
-    await loadDau();
-  } catch (e) { $("status").textContent = "切换失败：" + e.message; }
-});
-
-function stopLoginPoll() {
-  if (loginPollTimer) {
-    clearInterval(loginPollTimer);
-    loginPollTimer = null;
-  }
-}
-
-async function pollWebLogin() {
-  const r = await getPlugin("login/poll");
-  if (!r.success) {
-    stopLoginPoll();
-    $("login-qr").hidden = true;
-    $("login-tip").textContent = "登录失败：" + (r.message || "二维码已失效，请重新获取");
-    return;
-  }
-  const status = (r.data && r.data.status) || r.status || "waiting";
-  if (status === "logged_in") {
-    stopLoginPoll();
-    $("login-qr").hidden = true;
-    $("login-tip").textContent = "登录成功，正在刷新状态…";
-    await loadStatus();
-    await loadBots();
-    await loadDevelopers();
-  } else if (status === "selecting") {
-    $("login-tip").textContent = "已扫码，正在选择开发者主体…";
-  } else if (status === "failed") {
-    stopLoginPoll();
-    $("login-qr").hidden = true;
-    $("login-tip").textContent = "登录失败，请重新获取二维码";
-  } else {
-    $("login-tip").textContent = "等待扫码…二维码 5 分钟内有效";
-  }
-}
-
-async function startWebLogin() {
-  stopLoginPoll();
-  $("login-tip").hidden = false;
-  $("login-tip").textContent = "正在获取二维码…";
-  $("login-qr").hidden = true;
-  $("login-qr").innerHTML = "";
-  const r = await postPlugin("login/start", {});
-  if (!r.success) {
-    $("login-tip").textContent = "获取二维码失败：" + (r.message || "未知错误");
-    return;
-  }
-  const img = (r.data && r.data.qr_image) || r.qr_image;
-  if (!img) {
-    $("login-tip").textContent = "获取二维码失败：接口没有返回图片";
-    return;
-  }
-  $("login-qr").hidden = false;
-  $("login-qr").innerHTML = `<img src="${esc(img)}" alt="QQ 开放平台登录二维码"><p>用手机 QQ 扫码，登录会自动完成</p>`;
-  $("login-tip").textContent = "等待扫码…二维码 5 分钟内有效";
-  loginPollTimer = setInterval(pollWebLogin, 2000);
-}
-
-$("btn-login").addEventListener("click", startWebLogin);
-
 $("btn-send-md").addEventListener("click", async () => {
   const content = $("md-content").value.trim();
   if (!content) { $("md-result").textContent = "请先输入内容"; return; }
@@ -538,11 +356,6 @@ $("btn-send-md").addEventListener("click", async () => {
   $("md-result").innerHTML = `<b>指令预览</b>（复制到机器人私聊/群聊发送）：<pre>${esc("qmd " + content)}</pre>`;
 });
 
-await loadStatus();
-await loadDau();
 await loadUsage();
 await loadBroadcastTargets();
 previewBroadcast();
-
-// 凭证可能在私聊扫码后更新，页面保持可见时自动同步登录态
-setInterval(() => { if (!document.hidden) loadStatus(); }, 5000);

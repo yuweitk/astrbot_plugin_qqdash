@@ -975,9 +975,18 @@ class QQDashPlugin(WebApiMixin, Star):
     # ── Markdown 调试（类似 ElainaBot dm） ──
 
     @filter.command("qmd")
+    @filter.permission_type(filter.PermissionType.ADMIN)
     async def cmd_md(self, event: AstrMessageEvent):
         self._track(event, "qmd")
-        """qmd <内容> — 原样发送一段 markdown/按钮语法，测试机器人返回效果"""
+        """qmd <内容> — 原样发送一段 markdown/按钮语法，测试机器人返回效果（仅管理员）"""
+        # 双重保险：装饰器已限制管理员，这里再显式校验一次，
+        # 避免某些平台未正确传递权限信息时被普通成员调用。
+        try:
+            if not event.is_admin():
+                await self._send_md(event, self._mention(event) + "\n❌ qmd 仅限 AstrBot 管理员使用")
+                return
+        except Exception:
+            pass
         content = re.sub(r"^qmd\s*", "", event.message_str, flags=re.S).strip()
         if not content:
             await self._send_md(event, self._mention(event) + "\n❌ 用法：`qmd <markdown 内容>`\n按钮语法：`按钮[文字,数据,类型,回车,样式]`")
