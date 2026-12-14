@@ -2,6 +2,8 @@ const bridge = window.AstrBotPluginPage;
 const $ = (id) => document.getElementById(id);
 await bridge.ready();
 
+let usageDays = 7;
+let lastUsage = {};
 
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
@@ -223,6 +225,25 @@ async function runUsageAI() {
   }
 }
 
+// 统计面板的交互绑定（刷新、区间切换、AI 分析）
+function bindUsageControls() {
+  const refresh = $("btn-usage-refresh");
+  if (refresh && !refresh._bound) {
+    refresh._bound = true;
+    refresh.addEventListener("click", () => loadUsage());
+  }
+  const daysSel = $("usage-days");
+  if (daysSel && !daysSel._bound) {
+    daysSel._bound = true;
+    daysSel.addEventListener("change", () => loadUsage());
+  }
+  const aiBtn = $("btn-usage-ai");
+  if (aiBtn && !aiBtn._bound) {
+    aiBtn._bound = true;
+    aiBtn.addEventListener("click", () => runUsageAI());
+  }
+}
+
 let bcTargets = { users: 0, groups: 0 };
 /* ── 页面标签切换 ── */
 function switchPanel(name) {
@@ -357,5 +378,4 @@ $("btn-send-md").addEventListener("click", async () => {
 });
 
 await loadUsage();
-await loadBroadcastTargets();
-previewBroadcast();
+bindUsageControls();
