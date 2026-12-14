@@ -157,14 +157,15 @@ class QQDashPlugin(WebApiMixin, Star):
                     self._mark_tracked(event)
                     return
             # 兜底：没匹配到注册指令
-            # - 带前缀（/ ! 等）：明确的指令调用，记为「其它:xxx」
-            # - 无前缀：必须同时满足「像指令」的严格条件才记录，
-            #   否则语录/发言排行这类会对所有消息 stop 的插件会把普通聊天、
-            #   甚至机器人自己发的消息全算成指令。
+            # - 带前缀（/ ! 等）：也要校验，避免把「/随机丛雨」这类
+            #   非插件指令（外部机器人、测试消息）算进来
+            # - 无前缀：必须命中关键词白名单才记录
             head = re.split(r"\s+", text)[0][:12]
             if re.match(r"^[/#／!！.。]", raw):
-                store.track_command(f"其它:{head}", str(event.get_sender_id()))
-                self._mark_tracked(event)
+                if QQDashPlugin._is_real_command(head, text):
+                    store.track_command(f"其它:{head}", str(event.get_sender_id()))
+                    self._mark_tracked(event)
+                return
                 return
             if self._looks_like_keyword_command(event, text):
                 store.track_command(f"关键词:{head}", str(event.get_sender_id()))
@@ -179,6 +180,77 @@ class QQDashPlugin(WebApiMixin, Star):
         "确认转生", "转生", "签到", "每日签到", "许愿", "求签",
         "jrlp", "wdlp", "affinity", "setaffinity",
     }
+
+    @staticmethod
+    def _is_real_command(head: str, text: str) -> bool:
+        """判断带前缀的消息是否真的对应某个本机器人指令。
+
+        优先级：
+        1. 命中已注册 CommandFilter 指令名 → 是；
+        2. 命中关键词白名单 → 是；
+        3. 命中各插件源码里 @filter.command("xxx") 的指令名 → 是；
+        4. 其他（外部机器人指令、随手打的 /xxx、测试消息）→ 否。
+
+        避免「/随机丛雨」这类不是本机器人指令的消息被统计进去。
+        """
+        try:
+            if not head:
+                return False
+            # 1) 已注册指令（运行时注册表）
+            for name in QQDashPlugin._registered_commands():
+                if head == name or text.startswith(name):
+                    return True
+            # 2) 关键词白名单
+            for w in QQDashPlugin._keyword_whitelist():
+                if head == w or text.startswith(w):
+                    return True
+            # 3) 源码里的 @filter.command 指令名
+            for name in QQDashPlugin._source_commands():
+                if head == name or text.startswith(name):
+                    return True
+            return False
+        except Exception:
+            return False
+
+    @staticmethod
+    def _source_commands() -> set[str]:
+        """扫描各插件源码里的 @filter.command("xxx") 指令名。"""
+        cache = getattr(QQDashPlugin, "_cmd_cache", None)
+        if cache is not None:
+            return cache
+        names: set[str] = set()
+        try:
+            import re as _re
+            from pathlib import Path as _P
+
+            plugins_dir = _P(__file__).resolve().parent.parent
+            # 主指令名
+            pat = _re.compile(r'@filter\.command\(\s*["\']([^"\']{1,20})["\']')
+            # alias / aliases 列表
+            pat_alias = _re.compile(
+                r'@filter\.command\([^)]*?(?:alias|aliases)\s*=\s*[\{\[\(]([^\)\]\}]{0,300})'
+            )
+            pat_str = _re.compile(r'["\']([^"\']{1,20})["\']')
+            for py in plugins_dir.glob("*/**/*.py"):
+                if "astrbot_plugin_qqdash" in str(py):
+                    continue
+                try:
+                    if py.stat().st_size > 2_000_000:
+                        continue
+                    txt = py.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                if "@filter.command" not in txt:
+                    continue
+                for m in pat.finditer(txt):
+                    names.add(m.group(1))
+                for m in pat_alias.finditer(txt):
+                    for s in pat_str.finditer(m.group(1)):
+                        names.add(s.group(1))
+        except Exception:
+            pass
+        QQDashPlugin._cmd_cache = names
+        return names
 
     @staticmethod
     def _keyword_whitelist() -> set[str]:
