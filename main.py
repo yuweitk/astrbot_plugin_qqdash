@@ -172,42 +172,62 @@ class QQDashPlugin(WebApiMixin, Star):
         except Exception:
             pass
 
+    # 内置常见关键词兜底：插件没暴露 KeywordRoute 时也能识别
+    _BUILTIN_KEYWORDS = {
+        "抽老婆", "今日老婆", "我的老婆", "抽取历史", "分手", "离婚",
+        "查看好感度", "查询好感度", "调整好感度", "求婚", "关系图",
+        "确认转生", "转生", "签到", "每日签到", "许愿", "求签",
+        "jrlp", "wdlp", "affinity", "setaffinity",
+    }
+
     @staticmethod
     def _keyword_whitelist() -> set[str]:
-        """从已加载插件里收集「无前缀关键词」白名单。
+        """收集「无前缀关键词」白名单，用于判断消息是否为真指令。
 
-        很多插件（如 wifepicker 的抽老婆、今日老婆）通过关键词触发，
-        不注册 CommandFilter，所以注册表里查不到。这里直接读取它们的
-        源码常量文件，只有命中白名单才记为指令，
-        避免语录/发言排行这类对所有消息 stop 的插件把聊天也算进去。
+        三个来源：
+        1. 内置常见关键词（_BUILTIN_KEYWORDS）；
+        2. 各插件源码里 KeywordRoute(keyword="xxx") 形式；
+        3. 各插件里形如 ("抽老婆", "今日老婆", ...) 的中文命令元组
+           （如 animewifex 的 VIEW_COMMANDS / commands 表）。
 
-        取不到就返回空集合，此时无前缀消息一律不记录（宁可漏记）。
+        只有命中白名单才记为指令，避免语录/发言排行这类对所有消息
+        stop 的插件把普通聊天、机器人输出也算进去。
         """
         cache = getattr(QQDashPlugin, "_kw_cache", None)
         if cache is not None:
             return cache
 
-        words: set[str] = set()
+        words: set[str] = set(QQDashPlugin._BUILTIN_KEYWORDS)
         try:
             import re as _re
             from pathlib import Path as _P
 
             plugins_dir = _P(__file__).resolve().parent.parent
-            # 扫描各插件的 Python 源码，提取 KeywordRoute(keyword="xxx") 形式的关键词
-            pat = _re.compile(r'keyword\s*=\s*["\']([^"\']{1,20})["\']')
+            pat_kw = _re.compile(r'keyword\s*=\s*["\']([^"\']{1,20})["\']')
+            # 只匹配「元组/列表里全是短中文串」的形式，且整段必须是命令名，
+            # 避免把文档字符串、提示语里成串的中文也当成关键词。
+            pat_tuple = _re.compile(
+                r'(?:COMMANDS|COMMAND|CMD|VIEW)[A-Z_]*\s*=\s*[\(\[]([^\)\]]{0,400})[\)\]]'
+            )
+            pat_str = _re.compile(r'"([^"\n]{1,12})"')
+            cjk = _re.compile(r"^[\u4e00-\u9fff]{2,12}$")
+
             for py in plugins_dir.glob("*/**/*.py"):
                 if "astrbot_plugin_qqdash" in str(py):
                     continue
-                if py.stat().st_size > 2_000_000:
-                    continue
                 try:
+                    if py.stat().st_size > 2_000_000:
+                        continue
                     txt = py.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
-                if "keyword" not in txt:
-                    continue
-                for m in pat.finditer(txt):
+                for m in pat_kw.finditer(txt):
                     words.add(m.group(1))
+                for m in pat_tuple.finditer(txt):
+                    for s in pat_str.finditer(m.group(1)):
+                        cand = s.group(1)
+                        if cjk.match(cand):
+                            words.add(cand)
         except Exception:
             pass
 
