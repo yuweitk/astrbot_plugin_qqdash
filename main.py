@@ -157,16 +157,100 @@ class QQDashPlugin(WebApiMixin, Star):
                     self._mark_tracked(event)
                     return
             # 兜底：没匹配到注册指令
-            # - 带前缀（/ ! 等）：是明确的指令调用，记为「其它:xxx」
-            # - 无前缀（关键词触发，如 no_prefix 插件处理「抽老婆」）：也是指令，记为「关键词:xxx」
+            # - 带前缀（/ ! 等）：明确的指令调用，记为「其它:xxx」
+            # - 无前缀：必须同时满足「像指令」的严格条件才记录，
+            #   否则语录/发言排行这类会对所有消息 stop 的插件会把普通聊天、
+            #   甚至机器人自己发的消息全算成指令。
             head = re.split(r"\s+", text)[0][:12]
             if re.match(r"^[/#／!！.。]", raw):
                 store.track_command(f"其它:{head}", str(event.get_sender_id()))
-            else:
+                self._mark_tracked(event)
+                return
+            if self._looks_like_keyword_command(event, text):
                 store.track_command(f"关键词:{head}", str(event.get_sender_id()))
-            self._mark_tracked(event)
+                self._mark_tracked(event)
         except Exception:
             pass
+
+    @staticmethod
+    def _keyword_whitelist() -> set[str]:
+        """从已加载插件里收集「无前缀关键词」白名单。
+
+        很多插件（如 wifepicker 的抽老婆、今日老婆）通过关键词触发，
+        不注册 CommandFilter，所以注册表里查不到。这里直接读取它们的
+        源码常量文件，只有命中白名单才记为指令，
+        避免语录/发言排行这类对所有消息 stop 的插件把聊天也算进去。
+
+        取不到就返回空集合，此时无前缀消息一律不记录（宁可漏记）。
+        """
+        cache = getattr(QQDashPlugin, "_kw_cache", None)
+        if cache is not None:
+            return cache
+
+        words: set[str] = set()
+        try:
+            import re as _re
+            from pathlib import Path as _P
+
+            plugins_dir = _P(__file__).resolve().parent.parent
+            # 扫描各插件的 Python 源码，提取 KeywordRoute(keyword="xxx") 形式的关键词
+            pat = _re.compile(r'keyword\s*=\s*["\']([^"\']{1,20})["\']')
+            for py in plugins_dir.glob("*/**/*.py"):
+                if "astrbot_plugin_qqdash" in str(py):
+                    continue
+                if py.stat().st_size > 2_000_000:
+                    continue
+                try:
+                    txt = py.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                if "keyword" not in txt:
+                    continue
+                for m in pat.finditer(txt):
+                    words.add(m.group(1))
+        except Exception:
+            pass
+
+        QQDashPlugin._kw_cache = words
+        return words
+
+    @staticmethod
+    def _looks_like_keyword_command(event: AstrMessageEvent, text: str) -> bool:
+        """判断一条无前缀消息是否真的是「关键词指令」。
+
+        与之前版本不同：不再靠长度/符号猜，而是查插件暴露的关键词白名单。
+        命中白名单才记录，否则一律不记——避免把普通聊天、机器人输出
+        （语录、表情包、发言排行）误统计成指令。
+        """
+        try:
+            # is_bot_message 在部分实现里是方法、部分是属性，统一取值
+            is_bot = getattr(event, "is_bot_message", False)
+            if callable(is_bot):
+                try:
+                    is_bot = is_bot()
+                except Exception:
+                    is_bot = False
+            if is_bot:
+                return False
+            try:
+                self_id = str(event.get_self_id() or "")
+                if self_id and str(event.get_sender_id()) == self_id:
+                    return False
+            except Exception:
+                pass
+            t = text.strip()
+            if not t or len(t) > 20:
+                return False
+            words = QQDashPlugin._keyword_whitelist()
+            if not words:
+                return False
+            # 完全匹配，或「关键词 + 参数」形式
+            for w in words:
+                if t == w or t.startswith(w + " "):
+                    return True
+            return False
+        except Exception:
+            return False
 
     @staticmethod
     def _mark_tracked(event: AstrMessageEvent) -> None:
@@ -200,6 +284,10 @@ class QQDashPlugin(WebApiMixin, Star):
             text = re.sub(r"^@\S+\s*", "", text)
             text = re.sub(r"^[/#／!！.。]+\s*", "", text).strip()
             if not text:
+                return
+            # 同样要过滤：机器人自己发的消息、长句、卡片类内容，
+            # 否则语录/发言排行等插件 stop 掉的一切都会被算成指令。
+            if not self._looks_like_keyword_command(event, text):
                 return
             head = re.split(r"\s+", text)[0][:12]
             store.track_command(f"插件响应:{head}", str(event.get_sender_id()))
