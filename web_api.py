@@ -184,11 +184,50 @@ class WebApiMixin:
         }
 
     @staticmethod
+    async def _ensure_appid(cred: dict[str, str]) -> str:
+        """确保 cred 里有 appid：没有就自动取机器人列表的第一个。
+
+        与群内 q机器人 的行为保持一致，避免 WebUI 首次打开时
+        因为凭证里没存 appid 而报「缺少 AppID」。
+        取到后写回凭证，后续请求不再重复查询。
+        """
+        if cred.get("appid"):
+            return cred["appid"]
+        try:
+            res = await API.get_bot_list(
+                uin=cred.get("uin", ""),
+                quid=cred.get("quid", ""),
+                ticket=cred.get("ticket", ""),
+            )
+            payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+            apps = payload.get("apps") or payload.get("app_list") or payload.get("list") or []
+            if not apps:
+                return ""
+            first = str(
+                apps[0].get("app_id") or apps[0].get("appId")
+                or apps[0].get("appid") or apps[0].get("bot_appid") or ""
+            )
+            if not first:
+                return ""
+            cred["appid"] = first
+            # 写回凭证（回退状态下的写会被 store 拦截，属预期）
+            uid = WebApiMixin._req_user_id()
+            saved = store.load_creds(uid)
+            if saved:
+                saved["appid"] = first
+                store.save_creds(saved, uid)
+            return first
+        except Exception:
+            return ""
+
+    @staticmethod
     async def api_overview():
         """数据总览：近 N 天 DAU / 上行消息 / 群组 / 好友（对齐 Elaina botdata）。"""
         cred = WebApiMixin._api_cred(request.args.get("appid") or "")
         if not cred:
             return jsonify({"success": False, "error": "未登录开放平台"})
+        if not cred["appid"]:
+            await WebApiMixin._ensure_appid(cred)
         if not cred["appid"]:
             return jsonify({"success": False, "error": "缺少 AppID，请先选择机器人"})
         try:
@@ -265,6 +304,8 @@ class WebApiMixin:
         if not cred:
             return jsonify({"success": False, "error": "未登录开放平台"})
         if not cred["appid"]:
+            await WebApiMixin._ensure_appid(cred)
+        if not cred["appid"]:
             return jsonify({"success": False, "error": "缺少 AppID"})
         try:
             res = await API.get_white_list(
@@ -290,6 +331,8 @@ class WebApiMixin:
         if not cred:
             return jsonify({"success": False, "error": "未登录开放平台"})
         if not cred["appid"]:
+            await WebApiMixin._ensure_appid(cred)
+        if not cred["appid"]:
             return jsonify({"success": False, "error": "缺少 AppID"})
         try:
             res = await API.get_event_list(
@@ -308,6 +351,8 @@ class WebApiMixin:
         cred = WebApiMixin._api_cred(request.args.get("appid") or "")
         if not cred:
             return jsonify({"success": False, "error": "未登录开放平台"})
+        if not cred["appid"]:
+            await WebApiMixin._ensure_appid(cred)
         if not cred["appid"]:
             return jsonify({"success": False, "error": "缺少 AppID"})
         try:
@@ -356,6 +401,9 @@ class WebApiMixin:
                 res = await login.select_developer(first_id)
                 status = res.get("status")
         if status == "logged_in":
+            # WebUI 扫码登录：写入 web_user 自己的账号池。
+            # 若此前处于「回退显示别人凭证」状态，这里会产生独立副本，
+            # 因此同时清掉回退来源的残留标记（保留原用户数据不动）。
             store.save_creds(res.get("creds") or {}, WebApiMixin._req_user_id())
             _WEB_LOGIN.pop("client", None)
             return jsonify({"success": True, "data": {"status": "logged_in"}})

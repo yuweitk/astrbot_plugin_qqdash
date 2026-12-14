@@ -888,114 +888,6 @@ class QQDashPlugin(WebApiMixin, Star):
         self._login_clients.clear()
         await self._send_md(event, self._mention(event) + "\n✅ 已登出当前账号（其它账号仍保留，可用 `q账号` 查看）")
 
-    # ── 多账号管理 ──
-
-    @filter.command("q账号")
-    async def cmd_accounts(self, event: AstrMessageEvent):
-        """列出已登录的所有账号，并提供切换按钮。"""
-        self._track(event, "q账号")
-        accs = store.list_accounts(self._uid(event))
-        if not accs:
-            await self._send_md(
-                event,
-                self._mention(event) + "\n还没有任何账号。\n用 `q登录` 扫码添加，可以添加多个。",
-            )
-            return
-        lines = [self._mention(event), "## 已登录账号", ""]
-        for i, a in enumerate(accs, 1):
-            mark = "✅ " if a["current"] else ""
-            name = a["label"] or a["uin"] or a["key"]
-            state = "可用" if a["ready"] else "凭证不全"
-            lines.append(f"{i}. {mark}**{name}**（{state}）")
-        lines.append("")
-        lines.append("点按钮切换账号，或 `q切换账号 <序号>`。")
-        buttons = [
-            [self._btn(f"{'✅' if a['current'] else ''}{a['label'] or a['uin'] or a['key']}",
-                       f"qdash_acc_{a['key']}", 1)]
-            for a in accs[:5]
-        ]
-        await self._send_md(event, "\n".join(lines), buttons)
-
-    @filter.command("q切换账号")
-    async def cmd_switch_account(self, event: AstrMessageEvent):
-        """按序号切换当前使用的账号。"""
-        self._track(event, "q切换账号")
-        arg = event.message_str.strip().replace("q切换账号", "").strip()
-        accs = store.list_accounts(self._uid(event))
-        if not accs:
-            await self._send_md(event, self._mention(event) + "\n还没有任何账号，先用 `q登录`。")
-            return
-        if not arg.isdigit():
-            await self._send_md(
-                event,
-                self._mention(event) + "\n用法：`q切换账号 <序号>`\n"
-                + "\n".join(f"{i}. {a['label'] or a['uin'] or a['key']}" for i, a in enumerate(accs, 1)),
-            )
-            return
-        idx = int(arg) - 1
-        if not (0 <= idx < len(accs)):
-            await self._send_md(event, self._mention(event) + "\n序号不对，用 `q账号` 查看列表。")
-            return
-        target = accs[idx]
-        if store.switch_account(target["key"], self._uid(event)):
-            self._login_clients.clear()
-            await self._send_md(
-                event,
-                self._mention(event)
-                + f"\n✅ 已切换到 **{target['label'] or target['uin'] or target['key']}**",
-            )
-        else:
-            await self._send_md(event, self._mention(event) + "\n切换失败，账号可能已被删除。")
-
-    @filter.command("q账号改名")
-    async def cmd_rename_account(self, event: AstrMessageEvent):
-        """给当前账号设置备注名，方便多账号区分。"""
-        self._track(event, "q账号改名")
-        arg = event.message_str.strip().replace("q账号改名", "", 1).strip()
-        if not arg:
-            await self._send_md(event, self._mention(event) + "\n用法：`q账号改名 <备注名>`")
-            return
-        cur = store.load_creds(self._uid(event))
-        if not cur:
-            await self._send_md(event, self._mention(event) + "\n当前没有登录账号。")
-            return
-        key = store._account_key(cur)
-        label = arg[:20]
-        if store.rename_account(key, label, self._uid(event)):
-            await self._send_md(event, self._mention(event) + f"\n✅ 当前账号备注已设为 **{label}**")
-        else:
-            await self._send_md(event, self._mention(event) + "\n改名失败。")
-
-    @filter.command("q删除账号")
-    async def cmd_remove_account(self, event: AstrMessageEvent):
-        """按序号删除指定账号。"""
-        self._track(event, "q删除账号")
-        arg = event.message_str.strip().replace("q删除账号", "").strip()
-        accs = store.list_accounts(self._uid(event))
-        if not accs:
-            await self._send_md(event, self._mention(event) + "\n还没有任何账号。")
-            return
-        if not arg.isdigit():
-            await self._send_md(
-                event,
-                self._mention(event) + "\n用法：`q删除账号 <序号>`\n"
-                + "\n".join(f"{i}. {a['label'] or a['uin'] or a['key']}" for i, a in enumerate(accs, 1)),
-            )
-            return
-        idx = int(arg) - 1
-        if not (0 <= idx < len(accs)):
-            await self._send_md(event, self._mention(event) + "\n序号不对。")
-            return
-        target = accs[idx]
-        name = target["label"] or target["uin"] or target["key"]
-        if store.remove_account(target["key"], self._uid(event)):
-            self._login_clients.clear()
-            await self._send_md(event, self._mention(event) + f"\n🗑️ 已删除账号 **{name}**")
-        else:
-            await self._send_md(event, self._mention(event) + "\n删除失败。")
-
-
-
     async def _fetch_bot_data(self, days: int, appid: str | None = None, event: AstrMessageEvent | None = None) -> dict[str, Any]:
         cred = self._cred_args(event)
         if appid:
@@ -1622,22 +1514,6 @@ class QQDashPlugin(WebApiMixin, Star):
             saved["appid"] = appid
             store.save_creds(saved, self._uid(event))
             await self.cmd_botdata(event, days=7, appid=appid)
-            return
-        # 账号切换按钮：qdash_acc_<账号key>
-        if action.startswith("qdash_acc_"):
-            key = action[len("qdash_acc_"):]
-            if store.switch_account(key, self._uid(event)):
-                self._login_clients.clear()
-                accs = store.list_accounts(self._uid(event))
-                name = next(
-                    (a["label"] or a["uin"] or a["key"] for a in accs if a["key"] == key), key
-                )
-                await self._send_md(
-                    event,
-                    self._mention(event) + f"\n✅ 已切换到 **{name}**\n用 `q账号` 查看全部。",
-                )
-            else:
-                await self._send_md(event, self._mention(event) + "\n切换失败，账号可能已被删除。")
             return
         # 主体选择按钮：qdash_dev_<序号>
         m = re.fullmatch(r"qdash_dev_(\d+)", action)
