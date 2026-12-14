@@ -241,28 +241,34 @@ let _rankingAll = [];
 let _rankingShown = 1e9;   // 默认全部显示，低频指令（如抽老婆）也能直接看到
 
 function renderRanking(ranking) {
-  // 全量渲染 + 可展开：不再只显示前 12 条，
-  // 低频指令也能通过「显示全部 / 搜索」找到，不会被高频指令挤掉。
-  _rankingAll = ranking || [];
+  // 只显示「真实触发过」的指令：total > 0。
+  // 没触发过的不占榜单位置，触发了就自动出现，不会被高频指令挤掉。
+  _rankingAll = (ranking || []).filter(x => (x.total || 0) > 0);
   const box = $("usage");
+  if (!box) return;
   const keyword = ($("usage-search")?.value || "").trim().toLowerCase();
   const matched = keyword
     ? _rankingAll.filter(x => String(x.command).toLowerCase().includes(keyword))
     : _rankingAll;
-  const shown = keyword ? matched : matched.slice(0, _rankingShown);
-  const max = _rankingAll.length ? (_rankingAll[0].total || 1) : 1;
 
   if (!matched.length) {
-    box.innerHTML = `<div class="usage-row">${keyword ? "没有匹配的指令" : "-"}</div>`;
-    updateRankingMore(matched.length, shown.length, !!keyword);
+    box.innerHTML = `<div class="empty-hint">${keyword ? "没有匹配的指令" : "暂无指令调用记录"}</div>`;
+    updateRankingMore(0, 0, !!keyword);
     return;
   }
-  box.innerHTML = shown.map(x =>
-    `<div class="usage-row"><span class="usage-name">${esc(x.command)}</span>
-      <div class="usage-bar"><i style="width:${Math.round(x.total / max * 100)}%"></i></div>
-      <span class="usage-num">${x.total} <small>今日${x.today} · ${x.users}人</small></span></div>`
-  ).join("");
-  updateRankingMore(matched.length, shown.length, !!keyword);
+
+  const max = _rankingAll[0].total || 1;
+  const total = matched.reduce((s, x) => s + (x.total || 0), 0);
+  box.innerHTML = matched.map((x, i) => {
+    const pct = Math.round((x.total || 0) / max * 100);
+    const share = total ? Math.round((x.total || 0) / total * 100) : 0;
+    return `<div class="usage-row">
+      <span class="usage-name"><b class="usage-rank">${i + 1}</b>${esc(x.command)}</span>
+      <div class="usage-bar"><i style="width:${pct}%"></i></div>
+      <span class="usage-num">${x.total} <small>今日 ${x.today} · ${x.users} 人 · ${share}%</small></span>
+    </div>`;
+  }).join("");
+  updateRankingMore(matched.length, matched.length, !!keyword);
 }
 
 function updateRankingMore(total, shown, searching) {
@@ -343,7 +349,108 @@ try {
   if (savedPanel && document.getElementById(savedPanel)) switchPanel(savedPanel);
 } catch (e) {}
 
-/* ── Markdown 快捷插入 ── */
+/* ── 数据总览 ── */
+async function loadOverview() {
+  const box = $("ov-table");
+  if (box) { box.querySelector("thead").innerHTML = ""; box.querySelector("tbody").innerHTML = ""; }
+  const days = $("ov-days")?.value || 7;
+  const r = await getPlugin("overview", { days });
+  if (!r || !r.success) {
+    $("ov-dau").textContent = "—"; $("ov-up").textContent = "—";
+    $("ov-groups").textContent = "—"; $("ov-friends").textContent = "—";
+    if (box) box.querySelector("tbody").innerHTML =
+      `<tr><td class="empty-hint">${esc(r?.error || "获取失败")}</td></tr>`;
+    return;
+  }
+  const d = r.data || {};
+  $("ov-dau").textContent = d.avg_dau ?? "—";
+  $("ov-up").textContent = d.total_up ?? "—";
+  $("ov-groups").textContent = d.current_groups ?? "—";
+  $("ov-friends").textContent = d.current_friends ?? "—";
+  const rows = d.rows || [];
+  if (box) {
+    box.querySelector("thead").innerHTML =
+      "<tr><th>日期</th><th>上行消息</th><th>上行人数</th><th>下行消息</th><th>新增群组</th><th>新增好友</th></tr>";
+    box.querySelector("tbody").innerHTML = rows.length
+      ? rows.map(x => `<tr><td>${esc(x.date)}</td><td>${x.up_messages}</td><td>${x.up_users}</td>
+          <td>${x.down_messages}</td><td>${x.new_groups}</td><td>${x.new_friends}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-hint">暂无数据</td></tr>`;
+  }
+}
+
+/* ── 平台通知 ── */
+async function loadNotifications() {
+  const box = $("noti-list");
+  if (!box) return;
+  box.textContent = "加载中…";
+  const r = await getPlugin("notifications", {});
+  if (!r || !r.success) { box.textContent = r?.error || "获取失败"; return; }
+  const list = r.data || [];
+  box.innerHTML = list.length
+    ? list.map(n => `<div class="noti-item"><div class="noti-title">${esc(n.title || n.type || "通知")}</div>
+        <div class="noti-content">${esc(n.content || "")}</div>
+        <div class="noti-time">${esc(n.send_time || "")}</div></div>`).join("")
+    : `<div class="empty-hint">暂无通知</div>`;
+}
+
+/* ── IP 白名单 ── */
+async function loadWhitelist() {
+  const box = $("white-list");
+  if (!box) return;
+  box.textContent = "加载中…";
+  const r = await getPlugin("whitelist", {});
+  if (!r || !r.success) { box.textContent = r?.error || "获取失败"; return; }
+  const list = r.data || [];
+  box.innerHTML = list.length
+    ? list.map(x => `<div class="usage-row"><span class="usage-name"><code>${esc(x.ip)}</code></span>
+        <span class="usage-num"><small>${esc(x.description || "")}</small></span></div>`).join("")
+    : `<div class="empty-hint">暂无白名单 IP</div>`;
+}
+
+/* ── 事件订阅 ── */
+async function loadEvents() {
+  const box = $("events-list");
+  if (!box) return;
+  box.textContent = "加载中…";
+  const r = await getPlugin("events", {});
+  if (!r || !r.success) { box.textContent = r?.error || "获取失败"; return; }
+  const list = r.data || [];
+  box.innerHTML = list.length
+    ? list.map(x => {
+        const name = typeof x === "string" ? x : (x.name || x.event_name || JSON.stringify(x));
+        const sub = typeof x === "object" && x.subscribed !== undefined ? (x.subscribed ? "已订阅" : "未订阅") : "";
+        return `<div class="usage-row"><span class="usage-name">${esc(name)}</span>
+          <span class="usage-num"><small>${esc(sub)}</small></span></div>`;
+      }).join("")
+    : `<div class="empty-hint">暂无事件</div>`;
+}
+
+function bindOverviewTabs() {
+  const pairs = [
+    ["btn-ov-refresh", loadOverview],
+    ["btn-noti-refresh", loadNotifications],
+    ["btn-white-refresh", loadWhitelist],
+    ["btn-events-refresh", loadEvents],
+  ];
+  pairs.forEach(([id, fn]) => {
+    const el = $(id);
+    if (el && !el._bound) { el._bound = true; el.addEventListener("click", fn); }
+  });
+  // 切到对应 Tab 时按需加载，避免一次性请求太多
+  document.querySelectorAll(".ptab").forEach(btn => {
+    if (btn._ovBound) return;
+    btn._ovBound = true;
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.panel;
+      if (p === "p-overview") loadOverview();
+      else if (p === "p-noti") loadNotifications();
+      else if (p === "p-white") loadWhitelist();
+      else if (p === "p-events") loadEvents();
+    });
+  });
+}
+bindOverviewTabs();
+
 
 
 document.querySelectorAll(".tab").forEach(tab => {

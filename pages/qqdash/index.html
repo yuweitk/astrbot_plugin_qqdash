@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>QQ 开放平台控制台</title>
-  <link rel="stylesheet" href="./style.css?v=ce55fd46" />
+  <link rel="stylesheet" href="./style.css?v=20261214a" />
 </head>
 <body>
   <div class="wrap">
@@ -20,10 +20,57 @@
 
     <nav class="page-tabs">
       <button class="ptab active" data-panel="p-login">🔑 登录</button>
-      <button class="ptab" data-panel="p-dau">📊 DAU</button>
-      <button class="ptab" data-panel="p-usage">📈 功能统计</button>
+      <button class="ptab" data-panel="p-overview">📊 数据总览</button>
+      <button class="ptab" data-panel="p-noti">🔔 平台通知</button>
+      <button class="ptab" data-panel="p-white">🛡️ IP 白名单</button>
+      <button class="ptab" data-panel="p-events">📡 事件订阅</button>
+      <button class="ptab" data-panel="p-dau">📈 DAU</button>
+      <button class="ptab" data-panel="p-usage">🧮 功能统计</button>
       <button class="ptab" data-panel="p-md">🧪 MD 实测</button>
     </nav>
+
+    <div class="panel" id="p-overview">
+      <section class="card card-flat">
+        <h2>数据总览 <small>来源：QQ 开放平台运营数据</small></h2>
+        <div class="row">
+          <label>天数 <select id="ov-days"><option>7</option><option>14</option><option>30</option></select></label>
+          <button id="btn-ov-refresh" class="primary">刷新</button>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi"><span class="kpi-val" id="ov-dau">—</span><span class="kpi-lbl">日均 DAU</span></div>
+          <div class="kpi"><span class="kpi-val" id="ov-up">—</span><span class="kpi-lbl">总上行消息</span></div>
+          <div class="kpi"><span class="kpi-val" id="ov-groups">—</span><span class="kpi-lbl">现有群组</span></div>
+          <div class="kpi"><span class="kpi-val" id="ov-friends">—</span><span class="kpi-lbl">现有好友</span></div>
+        </div>
+        <div class="table-wrap">
+          <table id="ov-table"><thead></thead><tbody></tbody></table>
+        </div>
+      </section>
+    </div>
+
+    <div class="panel" id="p-noti">
+      <section class="card card-flat">
+        <h2>平台通知 <small>来自 QQ 开放平台</small></h2>
+        <div class="row"><button id="btn-noti-refresh" class="primary">刷新</button></div>
+        <div id="noti-list" class="noti-list">加载中…</div>
+      </section>
+    </div>
+
+    <div class="panel" id="p-white">
+      <section class="card card-flat">
+        <h2>IP 白名单 <small>回调与接口调用放行</small></h2>
+        <div class="row"><button id="btn-white-refresh" class="primary">刷新列表</button></div>
+        <div id="white-list" class="list">加载中…</div>
+      </section>
+    </div>
+
+    <div class="panel" id="p-events">
+      <section class="card card-flat">
+        <h2>事件订阅 <small>机器人接收的事件类型</small></h2>
+        <div class="row"><button id="btn-events-refresh" class="primary">刷新</button></div>
+        <div id="events-list" class="list">加载中…</div>
+      </section>
+    </div>
 
     <div class="panel active" id="p-login">
       <section class="card card-flat" id="login-card">
@@ -139,6 +186,6 @@
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>
-  <script type="module" src="./app.js?v=bab78ee1"></script>
+  <script type="module" src="./app.js?v=20261214a"></script>
 </body>
 </html>

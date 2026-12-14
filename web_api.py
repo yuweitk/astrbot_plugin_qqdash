@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 import json
+import asyncio
 
 from quart import jsonify, request
 
@@ -84,6 +85,35 @@ def _relogin_message(result: Any) -> str:
 
 
 class WebApiMixin:
+    @staticmethod
+    def _req_user_id() -> str:
+        """WebUI 请求的账号归属：优先 query 参数 user_id，其次请求体，最后默认。
+
+        WebUI 场景没有 QQ 用户身份，多账号隔离按「浏览器传入的 user_id」区分，
+        不传时落到 _default，行为与单账号时一致。
+        """
+        try:
+            uid = str(request.args.get("user_id") or "").strip()
+            if uid:
+                return uid
+        except Exception:
+            pass
+        return store.DEFAULT_USER
+
+    @staticmethod
+    async def _req_user_id_async() -> str:
+        uid = WebApiMixin._req_user_id()
+        if uid != store.DEFAULT_USER:
+            return uid
+        try:
+            if request.is_json:
+                body = await request.json()
+                if isinstance(body, dict):
+                    return str(body.get("user_id") or "").strip() or store.DEFAULT_USER
+        except Exception:
+            pass
+        return uid
+
     def _register_web_apis(self) -> None:
         prefix = f"/{PLUGIN_NAME}"
         routes: list[tuple[str, str, Callable, list[str]]] = [
@@ -98,13 +128,207 @@ class WebApiMixin:
             ("usage", "功能使用统计", self.api_usage, ["GET"]),
             ("usage/ai", "AI 分析使用行为", self.api_usage_ai, ["POST"]),
             ("logout", "清除登录", self.api_logout, ["POST"]),
+            ("accounts", "账号列表", self.api_accounts, ["GET"]),
+            ("accounts/switch", "切换账号", self.api_switch_account, ["POST"]),
+            ("accounts/remove", "删除账号", self.api_remove_account, ["POST"]),
+            ("overview", "数据总览", self.api_overview, ["GET"]),
+            ("notifications", "平台通知", self.api_notifications, ["GET"]),
+            ("whitelist", "IP 白名单", self.api_whitelist, ["GET"]),
+            ("events", "事件订阅", self.api_events, ["GET"]),
+            ("webhook", "回调配置", self.api_webhook_get, ["GET"]),
         ]
         for route, desc, handler, methods in routes:
             self.context.register_web_api(f"{prefix}/{route}", handler, methods, desc)
 
     @staticmethod
+    async def api_accounts():
+        """列出所有已登录账号（脱敏）。"""
+        return jsonify({"success": True, "data": store.list_accounts(WebApiMixin._req_user_id())})
+
+    @staticmethod
+    async def api_switch_account():
+        try:
+            body = await request.json() if request.is_json else {}
+        except Exception:
+            body = {}
+        key = str((body or {}).get("key") or "")
+        if not key:
+            return jsonify({"success": False, "error": "缺少账号 key"})
+        ok = store.switch_account(key)
+        return jsonify({"success": ok, "data": store.list_accounts(WebApiMixin._req_user_id())})
+
+    @staticmethod
+    async def api_remove_account():
+        try:
+            body = await request.json() if request.is_json else {}
+        except Exception:
+            body = {}
+        key = str((body or {}).get("key") or "")
+        if not key:
+            return jsonify({"success": False, "error": "缺少账号 key"})
+        ok = store.remove_account(key, WebApiMixin._req_user_id())
+        return jsonify({"success": ok, "data": store.list_accounts(WebApiMixin._req_user_id())})
+
+    # ── 对齐 Elaina 的开放平台能力 ──
+
+    @staticmethod
+    def _api_cred(appid: str = "") -> dict[str, str] | None:
+        c = store.load_creds(WebApiMixin._req_user_id())
+        if not c:
+            return None
+        return {
+            "uin": c.get("uin", ""),
+            "quid": str(c.get("developerId") or c.get("developer_id_lite", "")),
+            "ticket": c.get("ticket") or c.get("qticket", ""),
+            "appid": appid or str(c.get("appid") or c.get("bot_appid") or ""),
+        }
+
+    @staticmethod
+    async def api_overview():
+        """数据总览：近 N 天 DAU / 上行消息 / 群组 / 好友（对齐 Elaina botdata）。"""
+        cred = WebApiMixin._api_cred(request.args.get("appid") or "")
+        if not cred:
+            return jsonify({"success": False, "error": "未登录开放平台"})
+        if not cred["appid"]:
+            return jsonify({"success": False, "error": "缺少 AppID，请先选择机器人"})
+        try:
+            days = max(1, min(30, int(request.args.get("days", 7))))
+        except (TypeError, ValueError):
+            days = 7
+        try:
+            d1, d2, d3 = await asyncio.gather(
+                API.get_bot_data(**cred, data_type=1),
+                API.get_bot_data(**cred, data_type=2),
+                API.get_bot_data(**cred, data_type=3),
+            )
+            msg_data = (d1.get("data") or {}).get("msg_data") or []
+            group_data = (d2.get("data") or {}).get("group_data") or []
+            friend_data = (d3.get("data") or {}).get("friend_data") or []
+            n = min(days, len(msg_data), len(group_data), len(friend_data)) if msg_data else 0
+            rows = []
+            total_up_users = 0
+            for i in range(n):
+                m = msg_data[i] if i < len(msg_data) else {}
+                g = group_data[i] if i < len(group_data) else {}
+                f = friend_data[i] if i < len(friend_data) else {}
+                up_users = int(m.get("上行消息人数", 0) or 0)
+                total_up_users += up_users
+                rows.append({
+                    "date": m.get("报告日期", ""),
+                    "up_messages": m.get("上行消息量", 0),
+                    "up_users": up_users,
+                    "down_messages": m.get("下行消息量", 0),
+                    "total_messages": m.get("总消息量", 0),
+                    "current_groups": g.get("现有群组", 0),
+                    "new_groups": g.get("新增群组", 0),
+                    "current_friends": f.get("现有好友数", 0),
+                    "new_friends": f.get("新增好友数", 0),
+                })
+            latest = rows[0] if rows else {}
+            return jsonify({"success": True, "data": {
+                "avg_dau": round(total_up_users / n, 2) if n else 0,
+                "total_up": sum(int(r["up_messages"] or 0) for r in rows),
+                "current_groups": latest.get("current_groups", 0),
+                "current_friends": latest.get("current_friends", 0),
+                "rows": rows,
+            }})
+        except Exception as exc:
+            return jsonify({"success": False, "error": str(exc)})
+
+    @staticmethod
+    async def api_notifications():
+        """平台通知（私信消息）。"""
+        cred = WebApiMixin._api_cred()
+        if not cred:
+            return jsonify({"success": False, "error": "未登录开放平台"})
+        try:
+            res = await API.get_private_messages(
+                uin=cred["uin"], quid=cred["quid"], ticket=cred["ticket"]
+            )
+            msgs = [
+                {
+                    "title": m.get("title", ""),
+                    "content": m.get("content", ""),
+                    "send_time": m.get("send_time", ""),
+                    "type": m.get("type", ""),
+                }
+                for m in (res.get("messages") or [])[:20]
+            ]
+            return jsonify({"success": True, "data": msgs})
+        except Exception as exc:
+            return jsonify({"success": False, "error": str(exc)})
+
+    @staticmethod
+    async def api_whitelist():
+        """IP 白名单。"""
+        cred = WebApiMixin._api_cred(request.args.get("appid") or "")
+        if not cred:
+            return jsonify({"success": False, "error": "未登录开放平台"})
+        if not cred["appid"]:
+            return jsonify({"success": False, "error": "缺少 AppID"})
+        try:
+            res = await API.get_white_list(
+                appid=cred["appid"], uin=cred["uin"],
+                uid=cred["quid"], ticket=cred["ticket"],
+            )
+            raw = res.get("data") or res.get("ips") or []
+            ips = [
+                {
+                    "ip": (x.get("ip", "") if isinstance(x, dict) else str(x)),
+                    "description": (x.get("desc", "") if isinstance(x, dict) else ""),
+                }
+                for x in (raw if isinstance(raw, list) else [])
+            ]
+            return jsonify({"success": True, "data": ips})
+        except Exception as exc:
+            return jsonify({"success": False, "error": str(exc)})
+
+    @staticmethod
+    async def api_events():
+        """事件订阅列表。"""
+        cred = WebApiMixin._api_cred(request.args.get("appid") or "")
+        if not cred:
+            return jsonify({"success": False, "error": "未登录开放平台"})
+        if not cred["appid"]:
+            return jsonify({"success": False, "error": "缺少 AppID"})
+        try:
+            res = await API.get_event_list(
+                appid=cred["appid"], uin=cred["uin"],
+                uid=cred["quid"], ticket=cred["ticket"],
+            )
+            data = res.get("data") or {}
+            events = data.get("events") if isinstance(data, dict) else None
+            return jsonify({"success": True, "data": events or []})
+        except Exception as exc:
+            return jsonify({"success": False, "error": str(exc)})
+
+    @staticmethod
+    async def api_webhook_get():
+        """回调配置（当前地址）。"""
+        cred = WebApiMixin._api_cred(request.args.get("appid") or "")
+        if not cred:
+            return jsonify({"success": False, "error": "未登录开放平台"})
+        if not cred["appid"]:
+            return jsonify({"success": False, "error": "缺少 AppID"})
+        try:
+            getter = getattr(API, "get_webhook", None)
+            if getter is None:
+                return jsonify({"success": True, "data": {"url": "", "supported": False}})
+            res = await getter(
+                appid=cred["appid"], uin=cred["uin"],
+                uid=cred["quid"], ticket=cred["ticket"],
+            )
+            data = res.get("data") or {}
+            return jsonify({"success": True, "data": {
+                "url": (data.get("url") if isinstance(data, dict) else "") or "",
+                "supported": True,
+            }})
+        except Exception as exc:
+            return jsonify({"success": False, "error": str(exc)})
+
+    @staticmethod
     async def api_status():
-        return jsonify({"success": True, "data": store.masked_status()})
+        return jsonify({"success": True, "data": store.masked_status(WebApiMixin._req_user_id())})
 
     @staticmethod
     async def api_login_start():
@@ -132,7 +356,7 @@ class WebApiMixin:
                 res = await login.select_developer(first_id)
                 status = res.get("status")
         if status == "logged_in":
-            store.save_creds(res.get("creds") or {})
+            store.save_creds(res.get("creds") or {}, WebApiMixin._req_user_id())
             _WEB_LOGIN.pop("client", None)
             return jsonify({"success": True, "data": {"status": "logged_in"}})
         if status == "failed":
@@ -142,7 +366,7 @@ class WebApiMixin:
 
     @staticmethod
     async def api_developers():
-        c = store.load_creds()
+        c = store.load_creds(WebApiMixin._req_user_id())
         if not store.v2_ready(c):
             return jsonify({"success": False, "message": "新版开放平台未授权，请重新扫码登录"})
         res = await API.v2_request(
@@ -167,7 +391,7 @@ class WebApiMixin:
 
     @staticmethod
     async def api_switch_developer():
-        c = store.load_creds()
+        c = store.load_creds(WebApiMixin._req_user_id())
         if not store.v2_ready(c):
             return jsonify({"success": False, "message": "新版开放平台未授权，请重新扫码登录"})
         body = await request.get_json(silent=True) or {}
@@ -203,18 +427,18 @@ class WebApiMixin:
             c["ticket"] = c["qticket"]
         for key in ("appid", "app_id", "bot_appid", "bot_apps"):
             c.pop(key, None)
-        store.save_creds(c)
+        store.save_creds(c, WebApiMixin._req_user_id())
         return jsonify({"success": True, "message": f"已切换到主体{index}"})
 
     @staticmethod
     async def api_logout():
-        store.clear_creds()
+        store.clear_creds(WebApiMixin._req_user_id())
         return jsonify({"success": True, "message": "已清除本地登录凭证"})
 
     @staticmethod
     async def api_bots():
-        c = store.load_creds()
-        if not store.creds_ready():
+        c = store.load_creds(WebApiMixin._req_user_id())
+        if not store.creds_ready(WebApiMixin._req_user_id()):
             return jsonify({"success": False, "message": "未登录"})
         res = await API.get_bot_list(
             uin=c.get("uin", ""),
@@ -264,7 +488,7 @@ class WebApiMixin:
         c["bot_apps"] = json.dumps(data, ensure_ascii=False)
         if not str(c.get("appid") or ""):
             c["appid"] = next((x["appid"] for x in data if x["appid"]), "")
-        store.save_creds(c)
+        store.save_creds(c, WebApiMixin._req_user_id())
         return jsonify({
             "success": True,
             "current_appid": str(c.get("appid") or ""),
@@ -273,18 +497,18 @@ class WebApiMixin:
 
     @staticmethod
     async def api_backend_dau():
-        if not store.creds_ready():
+        if not store.creds_ready(WebApiMixin._req_user_id()):
             return jsonify({"success": False, "message": "未登录"})
         args = request.args
         try:
             days = max(1, min(30, int(args.get("days", 7))))
         except (TypeError, ValueError):
             days = 7
-        c = store.load_creds()
+        c = store.load_creds(WebApiMixin._req_user_id())
         wanted = str(args.get("appid") or "").strip()
         if wanted and wanted != str(c.get("appid") or ""):
             c["appid"] = wanted
-            store.save_creds(c)
+            store.save_creds(c, WebApiMixin._req_user_id())
         cred = {
             "uin": c.get("uin", ""),
             "quid": str(c.get("developerId") or c.get("developer_id_lite", "")),
@@ -299,7 +523,7 @@ class WebApiMixin:
                 if appid:
                     cred["appid"] = appid
                     c["appid"] = appid
-                    store.save_creds(c)
+                    store.save_creds(c, WebApiMixin._req_user_id())
                     break
         d1, d2, d3 = await __import__("asyncio").gather(
             API.get_bot_data(**cred, data_type=1),

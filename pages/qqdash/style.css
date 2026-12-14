@@ -52,12 +52,47 @@ textarea { width: 100%; box-sizing: border-box; border: 1px solid #dcdfe6; borde
 footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 .usage-total { color: #889; font-size: 13px; margin-bottom: 10px; }
 .usage-total b { color: #1e6feb; font-size: 16px; }
-.usage-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
-.usage-name { width: 130px; font-family: monospace; color: #445; }
-.usage-bar { flex: 1; height: 8px; background: #f0f1f3; border-radius: 4px; overflow: hidden; }
-.usage-bar i { display: block; height: 100%; background: #4b9bff; border-radius: 4px; }
-.usage-num { width: 90px; text-align: right; color: #667; }
-.usage-num small { color: #aab; }
+.usage-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 9px 10px; font-size: 13px;
+  border-radius: 8px;
+  transition: background .15s;
+}
+.usage-row:hover { background: #f6f8fb; }
+.usage-row + .usage-row { border-top: 1px solid #f2f4f7; }
+
+.usage-name {
+  flex: 0 0 190px;
+  display: flex; align-items: center; gap: 8px;
+  color: #2b3038;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.usage-rank {
+  flex: 0 0 22px;
+  height: 22px; line-height: 22px;
+  text-align: center; border-radius: 6px;
+  background: #eef1f5; color: #7a828d;
+  font-size: 12px; font-weight: 600;
+}
+/* 前三名高亮 */
+.usage-row:nth-child(1) .usage-rank { background: #ffd666; color: #7a4a00; }
+.usage-row:nth-child(2) .usage-rank { background: #dfe4ea; color: #4a5460; }
+.usage-row:nth-child(3) .usage-rank { background: #f0d2b0; color: #6b4420; }
+
+.usage-bar {
+  flex: 1; min-width: 60px; height: 8px;
+  background: #eef1f5; border-radius: 5px; overflow: hidden;
+}
+.usage-bar i {
+  display: block; height: 100%; border-radius: 5px;
+  background: linear-gradient(90deg, #6aa9ff, #4b9bff);
+  transition: width .3s ease;
+}
+.usage-num {
+  flex: 0 0 168px; text-align: right;
+  color: #2b3038; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.usage-num small { display: block; color: #9aa1ab; font-weight: 400; margin-top: 2px; }
 
 /* ── 功能统计多维面板 ── */
 .stat-grid {
@@ -363,3 +398,45 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ── 数据总览 / 通知 / 白名单 / 事件（对齐 Elaina OpenAPI 页）── */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.kpi {
+  background: #f6f7f9;
+  border: 1px solid #e6e8ec;
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kpi-val { font-size: 22px; font-weight: 700; color: #1f2329; line-height: 1.1; }
+.kpi-lbl { font-size: 12px; color: #8a9099; }
+
+.table-wrap { overflow-x: auto; margin-top: 8px; }
+.table-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table-wrap th, .table-wrap td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #eef0f3;
+  text-align: left;
+  white-space: nowrap;
+}
+.table-wrap th { color: #6b7280; font-weight: 600; background: #fafbfc; }
+
+.noti-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.noti-item {
+  border: 1px solid #e6e8ec;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #fff;
+}
+.noti-title { font-weight: 600; font-size: 14px; color: #1f2329; margin-bottom: 4px; }
+.noti-content { font-size: 13px; color: #4b5563; line-height: 1.6; white-space: pre-wrap; }
+.noti-time { font-size: 12px; color: #9aa1ab; margin-top: 6px; }
+
+.empty-hint { color: #9aa1ab; font-size: 13px; padding: 14px 0; text-align: center; }

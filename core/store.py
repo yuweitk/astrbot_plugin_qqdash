@@ -48,31 +48,201 @@ def _load(path: Path, default: Any) -> Any:
         return default
 
 
-# ── 凭证 ──
+# ── 凭证（按用户隔离，对齐 Elaina 的 openapi 做法）──
+#
+# 存储格式：
+#   {
+#     "users": {
+#         "<sender_id>": {
+#             "current": "<账号key>",
+#             "accounts": { "<账号key>": { uin, b_token, ..., label } }
+#         }
+#     }
+#   }
+#
+# 每个用户有自己的账号池和当前账号，互不影响。
+# 兼容旧的两种格式（顶层扁平 / 顶层 accounts），读取时自动迁移到 users 下。
 
-def save_creds(creds: dict[str, Any]) -> None:
-    """写入登录凭证；只保留必要字段。"""
-    keys = (
-        "uin", "developerId", "developer_id_lite", "ticket",
-        "qticket", "qticket_lite", "b_token", "skey", "p_skey",
-        "appid", "appId", "app_id", "bot_appid", "bot_apps",
-    )
-    clean = {k: str(v) for k, v in creds.items() if k in keys and v}
+_CRED_KEYS = (
+    "uin", "developerId", "developer_id_lite", "ticket",
+    "qticket", "qticket_lite", "b_token", "skey", "p_skey",
+    "appid", "appId", "app_id", "bot_appid", "bot_apps",
+)
+
+# 未传 user_id 时的兜底归属（WebUI 无用户概念时使用）
+DEFAULT_USER = "_default"
+
+
+def _clean_cred(creds: dict[str, Any]) -> dict[str, Any]:
+    clean = {k: str(v) for k, v in creds.items() if k in _CRED_KEYS and v}
     clean["saved_at"] = int(time.time())
-    _atomic_write(CRED_FILE, clean)
+    return clean
 
 
-def load_creds() -> dict[str, Any]:
-    data = _load(CRED_FILE, {})
-    return data if isinstance(data, dict) else {}
+def _account_key(creds: dict[str, Any]) -> str:
+    for field in ("uin", "developerId", "developer_id_lite"):
+        val = str(creds.get(field) or "").strip()
+        if val:
+            return val
+    return f"anon_{int(time.time())}"
 
 
-def clear_creds() -> None:
-    for path in (CRED_FILE,):
+def _load_raw() -> dict[str, Any]:
+    """读取完整结构，并把旧格式迁移到 users 下（立即落盘）。"""
+    raw = _load(CRED_FILE, {})
+    if not isinstance(raw, dict):
+        return {"users": {}}
+
+    # 新格式
+    if isinstance(raw.get("users"), dict):
+        return {"users": raw["users"]}
+
+    # 旧格式 A：顶层 accounts + current（全局单池）
+    if isinstance(raw.get("accounts"), dict):
+        migrated = {"users": {DEFAULT_USER: {
+            "current": str(raw.get("current") or ""),
+            "accounts": raw["accounts"],
+        }}}
         try:
-            path.unlink()
-        except OSError:
+            _atomic_write(CRED_FILE, migrated)
+        except Exception:
             pass
+        return migrated
+
+    # 旧格式 B：顶层就是一份凭证
+    if any(k in raw for k in ("uin", "b_token", "ticket")):
+        key = _account_key(raw)
+        migrated = {"users": {DEFAULT_USER: {
+            "current": key,
+            "accounts": {key: raw},
+        }}}
+        try:
+            _atomic_write(CRED_FILE, migrated)
+        except Exception:
+            pass
+        return migrated
+
+    return {"users": {}}
+
+
+def _user_bucket(raw: dict[str, Any], user_id: str) -> dict[str, Any]:
+    users = raw.setdefault("users", {})
+    bucket = users.get(user_id)
+    if not isinstance(bucket, dict) or "accounts" not in bucket:
+        bucket = {"current": "", "accounts": {}}
+        users[user_id] = bucket
+    return bucket
+
+
+def _save_raw(raw: dict[str, Any]) -> None:
+    for bucket in (raw.get("users") or {}).values():
+        if not isinstance(bucket, dict):
+            continue
+        accounts = bucket.get("accounts") or {}
+        cur = str(bucket.get("current") or "")
+        if cur not in accounts:
+            bucket["current"] = next(iter(accounts), "")
+    _atomic_write(CRED_FILE, {"users": raw.get("users") or {}})
+
+
+def save_creds(creds: dict[str, Any], user_id: str = DEFAULT_USER) -> None:
+    """保存/更新该用户的一个账号，并设为该用户的当前账号。"""
+    clean = _clean_cred(creds)
+    if not clean:
+        return
+    raw = _load_raw()
+    bucket = _user_bucket(raw, user_id)
+    key = _account_key(clean)
+    old = (bucket["accounts"].get(key) or {})
+    if old.get("label") and not clean.get("label"):
+        clean["label"] = old["label"]
+    bucket["accounts"][key] = clean
+    bucket["current"] = key
+    _save_raw(raw)
+
+
+def load_creds(user_id: str = DEFAULT_USER) -> dict[str, Any]:
+    """返回该用户「当前账号」的凭证；没有则返回空字典。"""
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    accounts = bucket.get("accounts") or {}
+    cur = str(bucket.get("current") or "")
+    if cur in accounts:
+        return dict(accounts[cur])
+    return {}
+
+
+def list_accounts(user_id: str = DEFAULT_USER) -> list[dict[str, Any]]:
+    """列出该用户的全部账号（脱敏）。"""
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    cur = str(bucket.get("current") or "")
+    out: list[dict[str, Any]] = []
+    for key, cred in (bucket.get("accounts") or {}).items():
+        if not isinstance(cred, dict):
+            continue
+        out.append({
+            "key": key,
+            "label": str(cred.get("label") or ""),
+            "uin": (str(cred.get("uin") or "")[:4] + "***") if cred.get("uin") else "",
+            "developer": str(cred.get("developerId") or cred.get("developer_id_lite") or "")[:6],
+            "ready": bool(
+                cred.get("uin")
+                and cred.get("b_token")
+                and cred.get("qticket_lite")
+                and (cred.get("developer_id_lite") or cred.get("developerId"))
+            ),
+            "current": key == cur,
+            "saved_at": int(cred.get("saved_at") or 0),
+        })
+    out.sort(key=lambda x: x["saved_at"], reverse=True)
+    return out
+
+
+def switch_account(key: str, user_id: str = DEFAULT_USER) -> bool:
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    if str(key) not in (bucket.get("accounts") or {}):
+        return False
+    bucket["current"] = str(key)
+    _save_raw(raw)
+    return True
+
+
+def rename_account(key: str, label: str, user_id: str = DEFAULT_USER) -> bool:
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    acc = (bucket.get("accounts") or {}).get(str(key))
+    if not isinstance(acc, dict):
+        return False
+    acc["label"] = str(label)[:20]
+    _save_raw(raw)
+    return True
+
+
+def remove_account(key: str, user_id: str = DEFAULT_USER) -> bool:
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    accounts = bucket.get("accounts") or {}
+    if str(key) not in accounts:
+        return False
+    accounts.pop(str(key), None)
+    if bucket.get("current") == str(key):
+        bucket["current"] = next(iter(accounts), "")
+    _save_raw(raw)
+    return True
+
+
+def clear_creds(user_id: str = DEFAULT_USER) -> None:
+    """登出：只移除该用户的当前账号，其它账号保留。"""
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    cur = str(bucket.get("current") or "")
+    accounts = bucket.get("accounts") or {}
+    if cur in accounts:
+        accounts.pop(cur, None)
+        bucket["current"] = next(iter(accounts), "")
+        _save_raw(raw)
 
 
 def v2_ready(c: dict[str, Any] | None = None) -> bool:
@@ -86,22 +256,22 @@ def v2_ready(c: dict[str, Any] | None = None) -> bool:
     )
 
 
-def creds_ready() -> bool:
-    c = load_creds()
+def creds_ready(user_id: str = DEFAULT_USER) -> bool:
+    c = load_creds(user_id)
     # 旧通道需要 uin + ticket；新通道需要完整四项
     return bool(c.get("uin") and (v2_ready(c) or c.get("ticket")))
 
 
-def masked_status() -> dict[str, Any]:
+def masked_status(user_id: str = DEFAULT_USER) -> dict[str, Any]:
     """给指令 / WebUI 用的脱敏状态"""
-    c = load_creds()
+    c = load_creds(user_id)
     if not c:
         return {"logged_in": False}
     uin = str(c.get("uin", ""))
     did = str(c.get("developerId") or c.get("developer_id_lite", ""))
     raw_appid = str(c.get("appid") or c.get("bot_appid") or c.get("appId") or c.get("app_id") or "")
     return {
-        "logged_in": creds_ready(),
+        "logged_in": creds_ready(user_id),
         "ready": v2_ready(c),
         "uin": uin[:3] + "****" + uin[-3:] if len(uin) > 6 else "****",
         "developer_id": did[:4] + "****" + did[-4:] if len(did) > 8 else "****",
@@ -308,35 +478,19 @@ def usage_stats(days: int = 7, known_commands: list[str] | None = None) -> dict[
     total_all = sum(v.get("total", 0) for v in db.values())
 
     # ---- 指令排行 ----
-    # 先收集所有「已注册」指令，再与调用记录合并：
-    # 这样调用 0 次的指令也会出现在排行里（标为 0），不会被高频指令淹没，
-    # 也便于发现「注册了但没人用」的功能。
+    # 只统计「真实触发过」的指令（total > 0）。
+    # 未触发的指令不占榜单位置；一旦触发就自动进入排行。
     ranking = []
-    seen_cmds: set[str] = set()
     for k, v in db.items():
-        seen_cmds.add(k)
+        total = v.get("total", 0)
+        if total <= 0:
+            continue
         ranking.append({
             "command": k,
-            "total": v.get("total", 0),
+            "total": total,
             "today": v.get("days", {}).get(today, 0),
             "users": len(v.get("users", {})),
             "recent": sum(v.get("days", {}).get(d, 0) for d in date_set),
-            "registered": False,
-        })
-    for name in (known_commands if known_commands is not None else _all_registered_commands()):
-        if name in seen_cmds:
-            for item in ranking:
-                if item["command"] == name:
-                    item["registered"] = True
-                    break
-            continue
-        ranking.append({
-            "command": name,
-            "total": 0,
-            "today": 0,
-            "users": 0,
-            "recent": 0,
-            "registered": True,
         })
     ranking.sort(key=lambda x: (-x["total"], x["command"]))
 
