@@ -91,35 +91,44 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
   transition: width .3s ease;
 }
 .usage-num {
-  flex: 0 0 168px; text-align: right;
+  flex: 0 0 auto; text-align: right;
   color: #2b3038; font-weight: 600; font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
-.usage-num small { display: block; color: #9aa1ab; font-weight: 400; margin-top: 2px; }
+.usage-meta {
+  flex: 0 0 300px; text-align: right;
+  color: #9aa1ab; font-size: 12px; font-weight: 400;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
-/* 手机端：改为两行布局，彻底避免横向溢出 */
+/* 手机端：名称+次数 / 进度条 / 明细 三行 */
 @media (max-width: 640px) {
   .usage-row {
     display: grid;
     grid-template-columns: 1fr auto;
     grid-template-areas:
       "name num"
-      "bar  bar";
+      "bar  bar"
+      "meta meta";
     gap: 6px 10px;
     padding: 10px 8px;
   }
-  .usage-name { grid-area: name; flex: 1 1 auto; width: auto; }
+  .usage-name { grid-area: name; min-width: 0; }
   .usage-bar { grid-area: bar; width: 100%; min-width: 0; }
   .usage-num {
-    grid-area: num; flex: 0 0 auto; width: auto;
-    font-size: 13px; white-space: nowrap;
+    grid-area: num; flex: none; width: auto;
+    font-size: 13px; text-align: right; align-self: center;
   }
-  .usage-num small { display: inline; margin-left: 4px; margin-top: 0; }
+  .usage-meta {
+    grid-area: meta; flex: none; width: auto;
+    text-align: left; font-size: 11px; line-height: 1.6;
+    white-space: normal; overflow: visible;
+  }
 }
 
-/* 极窄屏进一步压缩 */
+/* 极窄屏只缩字号，明细全部保留 */
 @media (max-width: 400px) {
-  .usage-num small { display: none; }   /* 只留次数，细节省掉 */
-  .usage-name { font-size: 13px; }
+  .usage-num small { font-size: 10px; }
 }
 
 /* ── 功能统计多维面板 ── */

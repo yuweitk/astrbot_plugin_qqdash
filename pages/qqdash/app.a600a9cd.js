@@ -268,9 +268,8 @@ function renderRanking(ranking) {
     return `<div class="usage-row">
       <span class="usage-name"><b class="usage-rank">${i + 1}</b>${tag}${esc(x.command)}</span>
       <div class="usage-bar"><i style="width:${pct}%"></i></div>
-      <span class="usage-num">${x.total} 次
-        <small>今日 ${x.today} · ${x.users} 人 · ${x.active_days || 0} 天 · 峰值 ${peak} · ${share}%</small>
-      </span>
+      <span class="usage-num">${x.total} 次</span>
+      <span class="usage-meta">今日 ${x.today} · ${x.users} 人 · ${x.active_days || 0} 天 · 峰值 ${peak} · ${share}%</span>
     </div>`;
   }).join("");
 }
