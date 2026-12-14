@@ -48,22 +48,31 @@ def _load(path: Path, default: Any) -> Any:
         return default
 
 
-# ── 凭证（结构对齐 Elaina：{user_id: cred}，无回退、无多账号）──
+# ── 凭证（按用户隔离，对齐 Elaina 的 openapi 做法）──
 #
-# credentials.json 形如：
+# 存储格式：
 #   {
-#     "web_user":  { uin, appId, developerId, ticket, ... },
-#     "<QQ发送者ID>": { ... }
+#     "users": {
+#         "<sender_id>": {
+#             "current": "<账号key>",
+#             "accounts": { "<账号key>": { uin, b_token, ..., label } }
+#         }
+#     }
 #   }
-# 每个 user_id 一份凭证；读取即 .get(user_id)；登录整份覆盖；登出直接 pop。
+#
+# 每个用户有自己的账号池和当前账号，互不影响。
+# 兼容旧的两种格式（顶层扁平 / 顶层 accounts），读取时自动迁移到 users 下。
 
 _CRED_KEYS = (
     "uin", "developerId", "developer_id_lite", "ticket",
     "qticket", "qticket_lite", "b_token", "skey", "p_skey",
     "appid", "appId", "app_id", "bot_appid", "bot_apps",
+    # 登录时拿到的开发者主体列表（JSON 字符串），用于多主体切换。
+    # 不存的话后续只能再查 developer_list 接口，而该接口常返回 ret=1001。
     "developers",
 )
 
+# 未传 user_id 时的兜底归属（对齐 Elaina：WebUI 统一用 web_user）
 DEFAULT_USER = "web_user"
 
 
@@ -73,79 +82,250 @@ def _clean_cred(creds: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-def _load_all() -> dict[str, dict[str, Any]]:
-    """读取全部用户凭证：{user_id: cred}，旧格式自动迁移。"""
-    try:
-        with open(CRED_FILE, encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
-        return {}
+def _account_key(creds: dict[str, Any]) -> str:
+    for field in ("uin", "developerId", "developer_id_lite"):
+        val = str(creds.get(field) or "").strip()
+        if val:
+            return val
+    return f"anon_{int(time.time())}"
+
+
+def _load_raw() -> dict[str, Any]:
+    """读取完整结构，并把旧格式迁移到 users 下（立即落盘）。"""
+    raw = _load(CRED_FILE, {})
     if not isinstance(raw, dict):
-        return {}
-
-    # 旧格式 A：{users: {uid: {current, accounts}}}
-    if isinstance(raw.get("users"), dict):
-        out: dict[str, dict[str, Any]] = {}
-        for uid, bucket in raw["users"].items():
-            if not isinstance(bucket, dict):
-                continue
-            accs = bucket.get("accounts") or {}
-            cur = str(bucket.get("current") or "")
-            cred = accs.get(cur) or (next(iter(accs.values())) if len(accs) == 1 else None)
-            if isinstance(cred, dict):
-                out[str(uid)] = cred
-        try:
-            _atomic_write(CRED_FILE, out)
-        except Exception:
-            pass
-        return out
-
-    # 旧格式 B：{current, accounts}
-    if isinstance(raw.get("accounts"), dict):
-        accs = raw["accounts"]
-        cur = str(raw.get("current") or "")
-        cred = accs.get(cur) or (next(iter(accs.values())) if len(accs) == 1 else None)
-        out = {DEFAULT_USER: cred} if isinstance(cred, dict) else {}
-        try:
-            _atomic_write(CRED_FILE, out)
-        except Exception:
-            pass
-        return out
-
-    # 旧格式 C：顶层就是一份凭证
-    if any(k in raw for k in ("uin", "b_token", "ticket")):
-        out = {DEFAULT_USER: raw}
-        try:
-            _atomic_write(CRED_FILE, out)
-        except Exception:
-            pass
-        return out
+        return {"users": {}}
 
     # 新格式
-    return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    if isinstance(raw.get("users"), dict):
+        return {"users": raw["users"]}
+
+    # 旧格式 A：顶层 accounts + current（全局单池）
+    if isinstance(raw.get("accounts"), dict):
+        migrated = {"users": {DEFAULT_USER: {
+            "current": str(raw.get("current") or ""),
+            "accounts": raw["accounts"],
+        }}}
+        try:
+            _atomic_write(CRED_FILE, migrated)
+        except Exception:
+            pass
+        return migrated
+
+    # 旧格式 B：顶层就是一份凭证
+    if any(k in raw for k in ("uin", "b_token", "ticket")):
+        key = _account_key(raw)
+        migrated = {"users": {DEFAULT_USER: {
+            "current": key,
+            "accounts": {key: raw},
+        }}}
+        try:
+            _atomic_write(CRED_FILE, migrated)
+        except Exception:
+            pass
+        return migrated
+
+    return {"users": {}}
 
 
-def load_creds(user_id: str = DEFAULT_USER) -> dict[str, Any]:
-    """取该用户的凭证，没有则返回空字典（无任何回退）。"""
-    return dict(_load_all().get(user_id) or {})
+def _user_bucket(raw: dict[str, Any], user_id: str) -> dict[str, Any]:
+    users = raw.setdefault("users", {})
+    bucket = users.get(user_id)
+    if not isinstance(bucket, dict) or "accounts" not in bucket:
+        bucket = {"current": "", "accounts": {}}
+        users[user_id] = bucket
+    return bucket
 
 
-def save_creds(creds: dict[str, Any], user_id: str = DEFAULT_USER, **_ignored: Any) -> None:
-    """保存该用户的凭证（整份覆盖，与 Elaina 的 data[user_id] = {...} 一致）。"""
+def _save_raw(raw: dict[str, Any]) -> None:
+    for bucket in (raw.get("users") or {}).values():
+        if not isinstance(bucket, dict):
+            continue
+        accounts = bucket.get("accounts") or {}
+        cur = str(bucket.get("current") or "")
+        if cur not in accounts:
+            bucket["current"] = next(iter(accounts), "")
+    _atomic_write(CRED_FILE, {"users": raw.get("users") or {}})
+
+
+def _resolve_user(user_id: str) -> str:
+    """把请求的 user_id 解析成实际有账号的用户键（与 load_creds 的回退一致）。
+
+    WebUI 不传 user_id → web_user；若 web_user 没有账号，
+    回退到 web_user、再回退到唯一有账号的用户。
+    """
+    raw = _load_raw()
+    users = raw.get("users") or {}
+
+    def has(uid: str) -> bool:
+        b = users.get(uid) or {}
+        return bool(b.get("accounts"))
+
+    if has(user_id):
+        return user_id
+    if user_id != DEFAULT_USER and has(DEFAULT_USER):
+        return DEFAULT_USER
+    valid = [u for u in users if has(u)]
+    if len(valid) == 1:
+        return valid[0]
+    return user_id
+
+
+def _is_fallback(user_id: str) -> bool:
+    """判断该用户的读取是否来自「借用别人的凭证」。
+
+    自己的账号池为空、且全局只有一份有效凭证时，读取会回退。
+    这种状态下不允许写操作，避免凭空复制出别人的凭证副本。
+    """
+    if user_id != DEFAULT_USER:
+        return False
+    raw = _load_raw()
+    users = raw.get("users") or {}
+    own = (users.get(user_id) or {}).get("accounts") or {}
+    if own:
+        return False
+    valid = [u for u in users if (users.get(u) or {}).get("accounts")]
+    return len(valid) == 1 and valid[0] != user_id
+
+
+def save_creds(creds: dict[str, Any], user_id: str = DEFAULT_USER, *, explicit_login: bool = False) -> None:
+    """保存/更新该用户的一个账号，并设为该用户的当前账号。
+
+    严格写入传入的 user_id，绝不跨用户。
+    处于「借用别人凭证」的回退状态时，非登录类写操作会被忽略，
+    防止 WebUI 未自行登录就复制出别人凭证的副本。
+    explicit_login=True 表示确实完成了一次扫码登录，不受限制。
+    """
     clean = _clean_cred(creds)
     if not clean:
         return
-    data = _load_all()
-    data[user_id] = clean
-    _atomic_write(CRED_FILE, data)
+    if _is_fallback(user_id) and not explicit_login:
+        return
+    raw = _load_raw()
+    bucket = _user_bucket(raw, user_id)
+    key = _account_key(clean)
+    old = (bucket["accounts"].get(key) or {})
+    if old.get("label") and not clean.get("label"):
+        clean["label"] = old["label"]
+    bucket["accounts"][key] = clean
+    bucket["current"] = key
+    _save_raw(raw)
+
+
+def load_creds(user_id: str = DEFAULT_USER) -> dict[str, Any]:
+    """返回该用户的凭证。
+
+    隔离规则（关键）：
+    - 每个 user_id 只读自己的账号池，**群内用户之间绝不回退**，
+      避免 A 登出后读到 B 的凭证这种串号；
+    - 仅 WebUI 的 web_user 在自己没有凭证时，回退到「全局唯一有凭证的用户」，
+      这样群内 q登录 后 WebUI 能直接看到登录状态。
+    """
+    raw = _load_raw()
+    users = raw.get("users") or {}
+
+    def pick(uid: str) -> dict[str, Any]:
+        b = users.get(uid) or {}
+        accs = b.get("accounts") or {}
+        cur = str(b.get("current") or "")
+        if cur in accs:
+            return dict(accs[cur])
+        if len(accs) == 1:
+            return dict(next(iter(accs.values())))
+        return {}
+
+    got = pick(user_id)
+    if got:
+        return got
+
+    # 只有 WebUI 默认用户可以借用（且全局仅一份凭证时）
+    if user_id == DEFAULT_USER:
+        valid = [u for u in users if pick(u)]
+        if len(valid) == 1:
+            return pick(valid[0])
+    return {}
+
+
+def list_accounts(user_id: str = DEFAULT_USER) -> list[dict[str, Any]]:
+    """列出「当前生效」账号池的账号（脱敏）。
+
+    与 load_creds 一致：自己的池为空时，回退到全局唯一有凭证的用户，
+    保证 WebUI 能看到群内登录的账号。
+    """
+    raw = _load_raw()
+    users = raw.get("users") or {}
+    bucket = users.get(user_id) or {}
+    if user_id == DEFAULT_USER and not (bucket.get("accounts")):
+        valid = [u for u in users if (users.get(u) or {}).get("accounts")]
+        if len(valid) == 1:
+            bucket = users.get(valid[0]) or {}
+    cur = str(bucket.get("current") or "")
+    out: list[dict[str, Any]] = []
+    for key, cred in (bucket.get("accounts") or {}).items():
+        if not isinstance(cred, dict):
+            continue
+        out.append({
+            "key": key,
+            "label": str(cred.get("label") or ""),
+            "uin": (str(cred.get("uin") or "")[:4] + "***") if cred.get("uin") else "",
+            "developer": str(cred.get("developerId") or cred.get("developer_id_lite") or "")[:6],
+            "ready": bool(
+                cred.get("uin")
+                and cred.get("b_token")
+                and cred.get("qticket_lite")
+                and (cred.get("developer_id_lite") or cred.get("developerId"))
+            ),
+            "current": key == cur,
+            "saved_at": int(cred.get("saved_at") or 0),
+        })
+    out.sort(key=lambda x: x["saved_at"], reverse=True)
+    return out
+
+
+def switch_account(key: str, user_id: str = DEFAULT_USER) -> bool:
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    if str(key) not in (bucket.get("accounts") or {}):
+        return False
+    bucket["current"] = str(key)
+    _save_raw(raw)
+    return True
+
+
+def rename_account(key: str, label: str, user_id: str = DEFAULT_USER) -> bool:
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    acc = (bucket.get("accounts") or {}).get(str(key))
+    if not isinstance(acc, dict):
+        return False
+    acc["label"] = str(label)[:20]
+    _save_raw(raw)
+    return True
+
+
+def remove_account(key: str, user_id: str = DEFAULT_USER) -> bool:
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    accounts = bucket.get("accounts") or {}
+    if str(key) not in accounts:
+        return False
+    accounts.pop(str(key), None)
+    if bucket.get("current") == str(key):
+        bucket["current"] = next(iter(accounts), "")
+    _save_raw(raw)
+    return True
 
 
 def clear_creds(user_id: str = DEFAULT_USER) -> None:
-    """登出：删除该用户的凭证（与 Elaina 的 pop 一致）。"""
-    data = _load_all()
-    if user_id in data:
-        data.pop(user_id)
-        _atomic_write(CRED_FILE, data)
+    """登出：只移除该用户的当前账号，其它账号保留。"""
+    raw = _load_raw()
+    bucket = (raw.get("users") or {}).get(user_id) or {}
+    cur = str(bucket.get("current") or "")
+    accounts = bucket.get("accounts") or {}
+    if cur in accounts:
+        accounts.pop(cur, None)
+        bucket["current"] = next(iter(accounts), "")
+        _save_raw(raw)
 
 
 def v2_ready(c: dict[str, Any] | None = None) -> bool:
@@ -179,38 +359,9 @@ def masked_status(user_id: str = DEFAULT_USER) -> dict[str, Any]:
         "uin": uin[:3] + "****" + uin[-3:] if len(uin) > 6 else "****",
         "developer_id": did[:4] + "****" + did[-4:] if len(did) > 8 else "****",
         "appid": raw_appid[:4] + "****" + raw_appid[-4:] if len(raw_appid) > 8 else ("****" if raw_appid else ""),
-        "saved_at": datetime.fromtimestamp(int(c["saved_at"])).strftime("%Y-%m-%d %H:%M:%S")
+        "saved_at": datetime.fromtimestamp(c["saved_at"]).strftime("%Y-%m-%d %H:%M:%S")
         if c.get("saved_at") else "",
     }
-
-
-# 兼容旧调用：每个用户只有一份凭证，账号列表即它自己
-def list_accounts(user_id: str = DEFAULT_USER) -> list[dict[str, Any]]:
-    c = load_creds(user_id)
-    if not c:
-        return []
-    uin = str(c.get("uin") or "")
-    return [{
-        "key": uin or "current",
-        "label": "",
-        "uin": uin[:4] + "***" if uin else "",
-        "developer": str(c.get("developerId") or c.get("developer_id_lite") or "")[:6],
-        "ready": v2_ready(c),
-        "current": True,
-        "saved_at": int(c.get("saved_at") or 0),
-    }]
-
-
-def switch_account(key: str, user_id: str = DEFAULT_USER) -> bool:
-    return False
-
-
-def rename_account(key: str, label: str, user_id: str = DEFAULT_USER) -> bool:
-    return False
-
-
-def remove_account(key: str, user_id: str = DEFAULT_USER) -> bool:
-    return False
 
 
 # ── 扫码任务（内存） ──

@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>QQ 开放平台控制台</title>
-  <link rel="stylesheet" href="./style.eb306aed.css" />
+  <link rel="stylesheet" href="./style.0c900cfb.css" />
 </head>
 <body>
   <div class="wrap">
@@ -15,11 +15,26 @@
         <h1>QQ 开放平台控制台</h1>
         <p class="sub">QQDash · 后台数据 / DAU 统计 / Markdown 调试</p>
       </div>
-      <span id="badge" class="badge off">未登录</span>
+      <div class="login-bar">
+        <span id="badge" class="badge off">未登录</span>
+        <button id="btn-web-login" class="primary">扫码登录</button>
+        <button id="btn-web-logout" class="ghost" hidden>登出</button>
+      </div>
     </header>
 
+    <div id="web-login-qr" class="qr-modal" hidden>
+      <div class="qr-card">
+        <div class="qr-title">扫码登录 QQ 开放平台</div>
+        <div class="qr-desc">请使用手机 QQ 扫描下方二维码</div>
+        <div id="web-login-img" class="qr-frame">正在生成二维码…</div>
+        <div id="web-login-tip" class="qr-tip"></div>
+        <button id="btn-web-login-close" class="ghost">关闭</button>
+      </div>
+    </div>
+
     <nav class="page-tabs">
-      <button class="ptab active" data-panel="p-overview">📊 数据总览</button>
+      <button class="ptab active" data-panel="p-ctrl">⚙️ 主体/机器人</button>
+      <button class="ptab" data-panel="p-overview">📊 数据总览</button>
       <button class="ptab" data-panel="p-noti">🔔 平台通知</button>
       <button class="ptab" data-panel="p-white">🛡️ IP 白名单</button>
       <button class="ptab" data-panel="p-events">📡 事件订阅</button>
@@ -43,6 +58,25 @@
         <div class="table-wrap">
           <table id="ov-table"><thead></thead><tbody></tbody></table>
         </div>
+      </section>
+    </div>
+
+    <div class="panel" id="p-ctrl">
+      <section class="card card-flat">
+        <h2>开发者主体 <small>仅显示本机序号</small></h2>
+        <div class="row">
+          <button id="btn-load-devs" class="primary">读取主体列表</button>
+        </div>
+        <div id="dev-list" class="list">点上方按钮加载</div>
+      </section>
+
+      <section class="card card-flat">
+        <h2>机器人 <small>当前主体下可用</small></h2>
+        <div class="row">
+          <button id="btn-load-bots" class="primary">读取机器人列表</button>
+          <span id="cur-appid" class="hint">当前未绑定</span>
+        </div>
+        <div id="bot-list" class="list">点上方按钮加载</div>
       </section>
     </div>
 
@@ -143,6 +177,6 @@
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>
-  <script type="module" src="./app.8305150a.js"></script>
+  <script type="module" src="./app.64fa5233.js"></script>
 </body>
 </html>

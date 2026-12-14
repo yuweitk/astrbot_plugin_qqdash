@@ -123,6 +123,7 @@ class WebApiMixin:
             ("developers", "开发者主体列表", self.api_developers, ["GET"]),
             ("switch-developer", "切换开发者主体", self.api_switch_developer, ["POST"]),
             ("bots", "机器人列表", self.api_bots, ["GET"]),
+            ("bind-bot", "选用机器人", self.api_bind_bot, ["POST"]),
             ("backend-dau", "后台报表DAU", self.api_backend_dau, ["GET"]),
             ("local-dau", "本地统计DAU", self.api_local_dau, ["GET"]),
             ("usage", "功能使用统计", self.api_usage, ["GET"]),
@@ -404,7 +405,7 @@ class WebApiMixin:
             # WebUI 扫码登录：写入 web_user 自己的账号池。
             # 若此前处于「回退显示别人凭证」状态，这里会产生独立副本，
             # 因此同时清掉回退来源的残留标记（保留原用户数据不动）。
-            store.save_creds(res.get("creds") or {}, WebApiMixin._req_user_id())
+            store.save_creds(res.get("creds") or {}, WebApiMixin._req_user_id(), explicit_login=True)
             _WEB_LOGIN.pop("client", None)
             return jsonify({"success": True, "data": {"status": "logged_in"}})
         if status == "failed":
@@ -503,6 +504,29 @@ class WebApiMixin:
     async def api_logout():
         store.clear_creds(WebApiMixin._req_user_id())
         return jsonify({"success": True, "message": "已清除本地登录凭证"})
+
+    @staticmethod
+    async def api_bind_bot():
+        """WebUI 选用机器人：把 appid 写进当前用户凭证。"""
+        uid = WebApiMixin._req_user_id()
+        c = store.load_creds(uid)
+        if not c:
+            return jsonify({"success": False, "message": "未登录"})
+        body = await request.get_json(silent=True) or {}
+        appid = str(body.get("appid") or "").strip()
+        if not appid:
+            return jsonify({"success": False, "message": "缺少 appid"})
+        # 校验该 appid 属于当前凭证的机器人列表，避免随意写入
+        try:
+            apps = json.loads(c.get("bot_apps") or "[]")
+        except (TypeError, ValueError):
+            apps = []
+        valid = {str(a.get("appid") or "") for a in apps if isinstance(a, dict)}
+        if valid and appid not in valid:
+            return jsonify({"success": False, "message": "该机器人不在当前主体下"})
+        c["appid"] = appid
+        store.save_creds(c, uid)
+        return jsonify({"success": True, "appid": appid})
 
     @staticmethod
     async def api_bots():

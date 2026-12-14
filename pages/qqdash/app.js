@@ -266,6 +266,187 @@ try {
   if (savedPanel && document.getElementById(savedPanel)) switchPanel(savedPanel);
 } catch (e) {}
 
+/* ── WebUI 登录 / 登出（对齐 Elaina：顶部登录态 + 扫码弹窗）── */
+let _webLoginTimer = null;
+
+async function refreshLoginBar() {
+  try {
+    const r = await getPlugin("status");
+    const d = r?.data || {};
+    const logged = !!d.logged_in;
+    const badge = $("badge");
+    if (badge) {
+      badge.textContent = logged ? `已登录 · ${d.uin || ""}` : "未登录";
+      badge.className = "badge " + (logged ? "on" : "off");
+    }
+    const lb = $("btn-web-login");
+    const lo = $("btn-web-logout");
+    if (lb) lb.hidden = logged;
+    if (lo) lo.hidden = !logged;
+  } catch (e) {
+    const badge = $("badge");
+    if (badge) { badge.textContent = "未登录"; badge.className = "badge off"; }
+  }
+}
+
+function stopWebLoginPoll() {
+  if (_webLoginTimer) { clearInterval(_webLoginTimer); _webLoginTimer = null; }
+}
+
+function closeWebLogin() {
+  stopWebLoginPoll();
+  const m = $("web-login-qr");
+  if (m) m.hidden = true;
+}
+
+async function startWebLogin() {
+  const modal = $("web-login-qr");
+  const img = $("web-login-img");
+  const tip = $("web-login-tip");
+  if (modal) modal.hidden = false;
+  if (img) img.textContent = "正在生成二维码…";
+  if (tip) tip.textContent = "";
+  try {
+    const r = await postPlugin("login/start", {});
+    if (!r || !r.success) {
+      if (img) img.textContent = "";
+      if (tip) tip.textContent = "获取二维码失败：" + (r?.message || "未知错误");
+      return;
+    }
+    const qr = r.data?.qr_image || r.qr_image || "";
+    if (qr && img) {
+      img.innerHTML = `<img src="${qr}" alt="登录二维码" />`;
+    } else if (img) {
+      img.textContent = "二维码获取失败";
+    }
+    stopWebLoginPoll();
+    _webLoginTimer = setInterval(async () => {
+      try {
+        const p = await getPlugin("login/poll");
+        const st = p?.data?.status || "";
+        if (st === "logged_in") {
+          if (tip) tip.textContent = "✅ 登录成功";
+          stopWebLoginPoll();
+          setTimeout(() => { closeWebLogin(); refreshLoginBar(); loadOverview(); }, 800);
+        } else if (st === "failed") {
+          if (tip) tip.textContent = "❌ 登录失败，请重新获取二维码";
+          stopWebLoginPoll();
+        } else if (tip) {
+          tip.textContent = "等待扫码…";
+        }
+      } catch (e) { /* 轮询失败忽略，下次再试 */ }
+    }, 2000);
+  } catch (e) {
+    if (tip) tip.textContent = "获取二维码失败：" + e.message;
+  }
+}
+
+async function doWebLogout() {
+  try {
+    await postPlugin("logout", {});
+    closeWebLogin();
+    await refreshLoginBar();
+  } catch (e) { /* ignore */ }
+}
+
+function bindLoginBar() {
+  const lb = $("btn-web-login");
+  if (lb && !lb._bound) { lb._bound = true; lb.addEventListener("click", startWebLogin); }
+  const lo = $("btn-web-logout");
+  if (lo && !lo._bound) { lo._bound = true; lo.addEventListener("click", doWebLogout); }
+  const cl = $("btn-web-login-close");
+  if (cl && !cl._bound) { cl._bound = true; cl.addEventListener("click", closeWebLogin); }
+}
+bindLoginBar();
+refreshLoginBar();
+
+/* ── 主体 / 机器人切换 ── */
+async function loadDevList() {
+  const box = $("dev-list");
+  if (!box) return;
+  box.textContent = "加载中…";
+  const r = await getPlugin("developers");
+  if (!r || !r.success) { box.textContent = r?.message || "读取失败"; return; }
+  const list = r.data || [];
+  if (!list.length) { box.textContent = "没有可用主体"; return; }
+  box.innerHTML = list.map(d =>
+    `<div class="usage-row">
+      <span class="usage-name">主体${d.index}${d.current ? " ✅当前" : ""}</span>
+      <span class="usage-num">
+        ${d.current ? "" : `<button class="ghost btn-switch-dev" data-idx="${d.index}">切换</button>`}
+      </span>
+    </div>`).join("");
+  box.querySelectorAll(".btn-switch-dev").forEach(b => {
+    b.addEventListener("click", async () => {
+      const idx = Number(b.dataset.idx || 0);
+      b.disabled = true; b.textContent = "切换中…";
+      const res = await postPlugin("switch-developer", { index: idx });
+      if (res && res.success) {
+        await loadDevList();
+        await loadBotList();
+        await refreshLoginBar();
+        // 主体切换后 appid 已清空，数据总览需要重新取数
+        await loadOverview();
+      } else {
+        b.disabled = false; b.textContent = "切换";
+        alert(res?.message || "切换失败");
+      }
+    });
+  });
+}
+
+async function loadBotList() {
+  const box = $("bot-list");
+  if (!box) return;
+  box.textContent = "加载中…";
+  const r = await getPlugin("bots");
+  if (!r || !r.success) { box.textContent = r?.message || "读取失败"; return; }
+  const list = r.data || [];
+  if (!list.length) { box.textContent = "当前主体下没有机器人"; return; }
+  const cur = r.current_appid || "";
+  const tip = $("cur-appid");
+  if (tip) tip.textContent = cur ? `当前绑定 ${cur}` : "当前未绑定";
+  box.innerHTML = list.map(a => {
+    const appid = a.appid || a.app_id || "";
+    const name = a.name || a.app_name || "未命名";
+    const isCur = appid && appid === cur;
+    return `<div class="usage-row">
+      <span class="usage-name">${esc(name)} <code>${esc(appid)}</code></span>
+      <span class="usage-num">${isCur ? "✅当前" : `<button class="ghost btn-bind-bot" data-appid="${esc(appid)}">选用</button>`}</span>
+    </div>`;
+  }).join("");
+  box.querySelectorAll(".btn-bind-bot").forEach(b => {
+    b.addEventListener("click", async () => {
+      const appid = b.dataset.appid;
+      b.disabled = true; b.textContent = "绑定中…";
+      const res = await postPlugin("bind-bot", { appid });
+      if (res && res.success) {
+        await loadBotList();
+        // 换了机器人，数据总览要跟着换
+        await loadOverview();
+      } else {
+        b.disabled = false; b.textContent = "选用";
+        alert(res?.message || "绑定失败");
+      }
+    });
+  });
+}
+
+function bindCtrlPanel() {
+  const d = $("btn-load-devs");
+  if (d && !d._bound) { d._bound = true; d.addEventListener("click", loadDevList); }
+  const b = $("btn-load-bots");
+  if (b && !b._bound) { b._bound = true; b.addEventListener("click", loadBotList); }
+  document.querySelectorAll(".ptab").forEach(btn => {
+    if (btn._ctrlBound) return;
+    btn._ctrlBound = true;
+    btn.addEventListener("click", () => {
+      if (btn.dataset.panel === "p-ctrl") { loadDevList(); loadBotList(); }
+    });
+  });
+}
+bindCtrlPanel();
+
 /* ── 数据总览 ── */
 async function loadOverview() {
   const box = $("ov-table");
