@@ -213,10 +213,37 @@ class QQDashPlugin(WebApiMixin, Star):
             return False
 
     @staticmethod
+    def _plugins_signature() -> str:
+        """插件目录签名：任一插件目录的 mtime/数量变化就失效缓存。
+
+        这样后安装的插件无需重启即可被扫描到。
+        """
+        try:
+            from pathlib import Path as _P
+
+            base = _P(__file__).resolve().parent.parent
+            parts = []
+            for d in sorted(base.iterdir()):
+                if not d.is_dir() or d.name.startswith(("__", ".")):
+                    continue
+                try:
+                    parts.append(f"{d.name}:{int(d.stat().st_mtime)}")
+                except OSError:
+                    continue
+            return "|".join(parts)
+        except Exception:
+            return ""
+
+    @staticmethod
     def _source_commands() -> set[str]:
-        """扫描各插件源码里的 @filter.command("xxx") 指令名。"""
+        """扫描各插件源码里的 @filter.command("xxx") 指令名（含 alias）。
+
+        带插件目录签名缓存：新装/更新插件后自动重新扫描，无需重启。
+        """
+        sig = QQDashPlugin._plugins_signature()
         cache = getattr(QQDashPlugin, "_cmd_cache", None)
-        if cache is not None:
+        cached_sig = getattr(QQDashPlugin, "_cmd_cache_sig", None)
+        if cache is not None and cached_sig == sig:
             return cache
         names: set[str] = set()
         try:
@@ -250,6 +277,7 @@ class QQDashPlugin(WebApiMixin, Star):
         except Exception:
             pass
         QQDashPlugin._cmd_cache = names
+        QQDashPlugin._cmd_cache_sig = sig
         return names
 
     @staticmethod
@@ -265,8 +293,10 @@ class QQDashPlugin(WebApiMixin, Star):
         只有命中白名单才记为指令，避免语录/发言排行这类对所有消息
         stop 的插件把普通聊天、机器人输出也算进去。
         """
+        sig = QQDashPlugin._plugins_signature()
         cache = getattr(QQDashPlugin, "_kw_cache", None)
-        if cache is not None:
+        cached_sig = getattr(QQDashPlugin, "_kw_cache_sig", None)
+        if cache is not None and cached_sig == sig:
             return cache
 
         words: set[str] = set(QQDashPlugin._BUILTIN_KEYWORDS)
@@ -304,6 +334,7 @@ class QQDashPlugin(WebApiMixin, Star):
             pass
 
         QQDashPlugin._kw_cache = words
+        QQDashPlugin._kw_cache_sig = sig
         return words
 
     @staticmethod
