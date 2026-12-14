@@ -494,3 +494,25 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 
 /* 长文本/长指令名一律省略，不撑破 */
 .usage-name, .noti-title, .noti-content { overflow-wrap: anywhere; word-break: break-word; }
+
+/* 指令类型标签 */
+.usage-tag {
+  flex: 0 0 auto;
+  font-size: 10px; line-height: 16px;
+  padding: 0 5px; border-radius: 4px;
+  background: #eef1f5; color: #7a828d;
+  font-weight: 500;
+}
+.usage-tag.tag-按钮 { background: #e8f0ff; color: #3b74d1; }
+.usage-tag.tag-关键词 { background: #fff3e0; color: #b8741a; }
+.usage-tag.tag-其它 { background: #f0f0f3; color: #8a8f99; }
+
+.usage-tools select {
+  padding: 7px 10px; border: 1px solid #dfe3e8; border-radius: 8px;
+  background: #fff; font-size: 13px; color: #2b3038;
+}
+
+@media (max-width: 640px) {
+  .usage-tools select { width: 100%; box-sizing: border-box; }
+  .usage-tag { font-size: 9px; padding: 0 4px; }
+}

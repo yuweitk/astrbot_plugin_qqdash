@@ -156,11 +156,15 @@ class QQDashPlugin(WebApiMixin, Star):
                     store.track_command(name, str(event.get_sender_id()))
                     self._mark_tracked(event)
                     return
-            # 兜底：带前缀却没匹配到注册指令，说明是平台指令或非 command 型插件
+            # 兜底：没匹配到注册指令
+            # - 带前缀（/ ! 等）：是明确的指令调用，记为「其它:xxx」
+            # - 无前缀（关键词触发，如 no_prefix 插件处理「抽老婆」）：也是指令，记为「关键词:xxx」
+            head = re.split(r"\s+", text)[0][:12]
             if re.match(r"^[/#／!！.。]", raw):
-                head = re.split(r"\s+", text)[0][:12]
                 store.track_command(f"其它:{head}", str(event.get_sender_id()))
-                self._mark_tracked(event)
+            else:
+                store.track_command(f"关键词:{head}", str(event.get_sender_id()))
+            self._mark_tracked(event)
         except Exception:
             pass
 

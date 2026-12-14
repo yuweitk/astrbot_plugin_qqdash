@@ -6,7 +6,7 @@
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
   <title>QQ 开放平台控制台</title>
-  <link rel="stylesheet" href="./style.css?v=20261214b" />
+  <link rel="stylesheet" href="./style.css?v=20261214c" />
 </head>
 <body>
   <div class="wrap">
@@ -153,8 +153,14 @@
 
       <h3 class="sub-h">指令排行</h3>
       <div class="usage-tools">
-        <input id="usage-search" type="search" placeholder="搜索指令名（低频指令也能找到）" />
-        <button id="usage-more" type="button" style="display:none">显示全部</button>
+        <input id="usage-search" type="search" placeholder="搜索指令名" />
+        <select id="usage-cat">
+          <option value="">全部类型</option>
+          <option value="指令">指令</option>
+          <option value="按钮">按钮</option>
+          <option value="关键词">关键词</option>
+          <option value="其它">其它</option>
+        </select>
       </div>
       <div id="usage" class="usage">加载中…</div>
 
@@ -186,6 +192,6 @@
 
     <footer>QQDash · 数据仅本地展示，凭证不经过浏览器</footer>
   </div>
-  <script type="module" src="./app.js?v=20261214b"></script>
+  <script type="module" src="./app.js?v=20261214c"></script>
 </body>
 </html>

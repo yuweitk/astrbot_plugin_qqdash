@@ -238,22 +238,21 @@ function renderWeekday(weekday) {
 }
 
 let _rankingAll = [];
-let _rankingShown = 1e9;   // 默认全部显示，低频指令（如抽老婆）也能直接看到
 
 function renderRanking(ranking) {
   // 只显示「真实触发过」的指令：total > 0。
-  // 没触发过的不占榜单位置，触发了就自动出现，不会被高频指令挤掉。
+  // 指令 / 按钮 / 关键词 / 其它 统一上榜，不因归类不同而被隐藏。
   _rankingAll = (ranking || []).filter(x => (x.total || 0) > 0);
   const box = $("usage");
   if (!box) return;
   const keyword = ($("usage-search")?.value || "").trim().toLowerCase();
-  const matched = keyword
-    ? _rankingAll.filter(x => String(x.command).toLowerCase().includes(keyword))
-    : _rankingAll;
+  const cat = $("usage-cat")?.value || "";
+  let matched = _rankingAll;
+  if (cat) matched = matched.filter(x => (x.category || "指令") === cat);
+  if (keyword) matched = matched.filter(x => String(x.command).toLowerCase().includes(keyword));
 
   if (!matched.length) {
-    box.innerHTML = `<div class="empty-hint">${keyword ? "没有匹配的指令" : "暂无指令调用记录"}</div>`;
-    updateRankingMore(0, 0, !!keyword);
+    box.innerHTML = `<div class="empty-hint">${keyword || cat ? "没有匹配的指令" : "暂无指令调用记录"}</div>`;
     return;
   }
 
@@ -262,36 +261,30 @@ function renderRanking(ranking) {
   box.innerHTML = matched.map((x, i) => {
     const pct = Math.round((x.total || 0) / max * 100);
     const share = total ? Math.round((x.total || 0) / total * 100) : 0;
+    const tag = x.category && x.category !== "指令"
+      ? `<span class="usage-tag tag-${x.category}">${esc(x.category)}</span>` : "";
+    const peak = x.peak_hour !== "" && x.peak_hour !== undefined && x.peak_hour !== null
+      ? `${x.peak_hour}时` : "—";
     return `<div class="usage-row">
-      <span class="usage-name"><b class="usage-rank">${i + 1}</b>${esc(x.command)}</span>
+      <span class="usage-name"><b class="usage-rank">${i + 1}</b>${tag}${esc(x.command)}</span>
       <div class="usage-bar"><i style="width:${pct}%"></i></div>
-      <span class="usage-num">${x.total} <small>今日 ${x.today} · ${x.users} 人 · ${share}%</small></span>
+      <span class="usage-num">${x.total} 次
+        <small>今日 ${x.today} · ${x.users} 人 · ${x.active_days || 0} 天 · 峰值 ${peak} · ${share}%</small>
+      </span>
     </div>`;
   }).join("");
-  updateRankingMore(matched.length, matched.length, !!keyword);
-}
-
-function updateRankingMore(total, shown, searching) {
-  const btn = $("usage-more");
-  if (!btn) return;
-  if (searching || shown >= total) { btn.style.display = "none"; return; }
-  btn.style.display = "";
-  btn.textContent = `显示全部（共 ${total} 项，当前 ${shown}）`;
 }
 
 function bindRankingControls() {
-  const more = $("usage-more");
-  if (more && !more._bound) {
-    more._bound = true;
-    more.addEventListener("click", () => {
-      _rankingShown = _rankingAll.length;
-      renderRanking(_rankingAll);
-    });
-  }
   const search = $("usage-search");
   if (search && !search._bound) {
     search._bound = true;
     search.addEventListener("input", () => renderRanking(_rankingAll));
+  }
+  const cat = $("usage-cat");
+  if (cat && !cat._bound) {
+    cat._bound = true;
+    cat.addEventListener("change", () => renderRanking(_rankingAll));
   }
 }
 

@@ -485,12 +485,26 @@ def usage_stats(days: int = 7, known_commands: list[str] | None = None) -> dict[
         total = v.get("total", 0)
         if total <= 0:
             continue
+        days = v.get("days", {}) or {}
         ranking.append({
             "command": k,
             "total": total,
-            "today": v.get("days", {}).get(today, 0),
+            "today": days.get(today, 0),
             "users": len(v.get("users", {})),
-            "recent": sum(v.get("days", {}).get(d, 0) for d in date_set),
+            "recent": sum(days.get(d, 0) for d in date_set),
+            # 以下字段让面板能展示更细的画像
+            "active_days": sum(1 for c in days.values() if c > 0),
+            "avg_per_day": round(
+                sum(days.get(d, 0) for d in date_set) / max(1, len([d for d in date_set if days.get(d, 0) > 0])), 2
+            ),
+            "peak_hour": (max(v.get("hours", {}) or {}, key=lambda h: v["hours"][h])
+                          if v.get("hours") else ""),
+            "first_at": v.get("first_at", 0),
+            "last_at": v.get("last_at", 0),
+            "category": ("按钮" if k.startswith("按钮:")
+                         else "关键词" if k.startswith("关键词:")
+                         else "其它" if k.startswith("其它:")
+                         else "指令"),
         })
     ranking.sort(key=lambda x: (-x["total"], x["command"]))
 
