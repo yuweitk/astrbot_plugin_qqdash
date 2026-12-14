@@ -272,11 +272,13 @@ let _webLoginTimer = null;
 async function refreshLoginBar() {
   try {
     const r = await getPlugin("status");
+    // 桥接层可能把 logged_in 提到顶层，也可能保留在 data 里，两处都要读
     const d = r?.data || {};
-    const logged = !!d.logged_in;
+    const logged = !!(d.logged_in ?? r?.logged_in);
+    const uin = d.uin ?? r?.uin ?? "";
     const badge = $("badge");
     if (badge) {
-      badge.textContent = logged ? `已登录 · ${d.uin || ""}` : "未登录";
+      badge.textContent = logged ? `已登录 · ${uin}` : "未登录";
       badge.className = "badge " + (logged ? "on" : "off");
     }
     const lb = $("btn-web-login");
