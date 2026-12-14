@@ -1001,12 +1001,25 @@ class QQDashPlugin(WebApiMixin, Star):
         self._track(event, "q机器人")
         if not await self._require_login(event):
             return
-        cred = self._cred_args()
+        cred = self._cred_args(event)
         res = await API.get_bot_list(uin=cred["uin"], quid=cred["quid"], ticket=cred["ticket"])
         payload = res.get("data") if isinstance(res.get("data"), dict) else {}
         apps = payload.get("apps") or payload.get("app_list") or payload.get("list") or []
-        if res.get("code") not in (0, None):
-            await self._send_md(event, self._mention(event) + "\n❌ 获取机器人列表失败，登录态可能已失效，请重新 `q登录`")
+        code = res.get("code")
+        if code not in (0, None):
+            # 区分「登录态失效」与「主体/参数问题」，避免误导用户反复重登
+            msg = str(res.get("msg") or res.get("message") or "")
+            if code in (-101185006, -100, 10001) or "登录态" in msg or "未登录" in msg:
+                tip = (
+                    "❌ 登录态已失效（平台侧返回校验失败）\n"
+                    "请重新 `q登录` 扫码；若刚扫过码仍失败，多半是选了已过期的旧主体，\n"
+                    "可先 `q主体列表` 确认，再 `q切换主体 <序号>`。"
+                )
+            elif not cred.get("ticket") and not cred.get("uin"):
+                tip = "❌ 本地没有可用凭证，请先 `q登录`"
+            else:
+                tip = f"❌ 获取机器人列表失败（code={code}）\n{msg or '平台未返回原因'}"
+            await self._send_md(event, self._mention(event) + "\n" + tip)
             return
         if not apps:
             # 新主体在旧通道可能查不到机器人，按 Elaina 的方式补一次 v2 列表。
