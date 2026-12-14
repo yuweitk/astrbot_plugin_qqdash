@@ -369,6 +369,27 @@ class WebApiMixin:
         c = store.load_creds(WebApiMixin._req_user_id())
         if not store.v2_ready(c):
             return jsonify({"success": False, "message": "新版开放平台未授权，请重新扫码登录"})
+        current = str(c.get("developerId") or c.get("developer_id_lite") or "")
+
+        def pack(devs: list[dict]) -> dict:
+            data = [
+                {"index": i, "current": str(d.get("id") or "") == current}
+                for i, d in enumerate(devs, 1)
+            ]
+            return {"success": True, "data": data}
+
+        # 1) 登录时保存的主体缓存（多主体最可靠）
+        cached = c.get("developers")
+        if cached:
+            try:
+                arr = json.loads(cached) if isinstance(cached, str) else cached
+                devs = [d for d in (arr or []) if isinstance(d, dict) and d.get("id")]
+                if devs:
+                    return jsonify(pack(devs))
+            except (TypeError, ValueError):
+                pass
+
+        # 2) 接口查询
         res = await API.v2_request(
             "GET",
             "/api/v3/login/bopen/developer_list",
@@ -380,14 +401,14 @@ class WebApiMixin:
             return jsonify({"success": False, "message": relogin})
         meta = res.get("res") if isinstance(res, dict) else {}
         if isinstance(meta, dict) and meta.get("ret") not in (None, 0):
+            # 接口不可用（如 ret=1001）：退化为当前凭证里的主体，不报错
+            if current:
+                return jsonify({"success": True, "data": [{"index": 1, "current": True}]})
             return jsonify({"success": False, "message": str(meta.get("msg") or "获取主体列表失败")})
         devs = parse_login_developers(res if isinstance(res, dict) else {})
-        current = str(c.get("developerId") or c.get("developer_id_lite") or "")
-        data = [
-            {"index": i, "current": str(d.get("id") or "") == current}
-            for i, d in enumerate(devs, 1)
-        ]
-        return jsonify({"success": True, "data": data})
+        if not devs and current:
+            devs = [{"id": current}]
+        return jsonify(pack(devs))
 
     @staticmethod
     async def api_switch_developer():

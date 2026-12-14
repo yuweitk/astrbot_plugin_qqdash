@@ -497,9 +497,33 @@ class QQDashPlugin(WebApiMixin, Star):
                 parts.append(f"{name}={c[key]}")
         return "; ".join(parts)
 
-    async def _developers(self) -> list[dict[str, Any]]:
-        """读取可切换的开发者主体（仅本机映射，不回显姓名/ID）。"""
-        c = self._creds()
+    async def _developers(self, event: AstrMessageEvent | None = None) -> list[dict[str, Any]]:
+        """读取可切换的开发者主体。
+
+        优先级（对齐 Elaina 的思路：以登录时拿到的为准）：
+        1. 登录时保存的 developers 缓存 —— 最可靠，多主体也能完整列出；
+        2. developer_list 接口 —— 可用时补充；
+        3. 兜底：当前凭证里的 developerId 单条。
+        """
+        c = self._creds(event)
+        cur_id = str(c.get("developerId") or c.get("developer_id_lite") or "")
+
+        # 1) 登录时保存的缓存
+        cached = c.get("developers")
+        if cached:
+            try:
+                arr = json.loads(cached) if isinstance(cached, str) else cached
+                devs = [
+                    {"id": str(d.get("id") or ""), "name": str(d.get("name") or "")}
+                    for d in (arr or [])
+                    if isinstance(d, dict) and d.get("id")
+                ]
+                if devs:
+                    return devs
+            except (TypeError, ValueError):
+                pass
+
+        # 2) 接口查询
         res = await API.v2_request(
             "GET",
             "/api/v3/login/bopen/developer_list",
@@ -507,14 +531,20 @@ class QQDashPlugin(WebApiMixin, Star):
             skey=str(c.get("skey") or ""),
         )
         meta = res.get("res") if isinstance(res, dict) else {}
-        if isinstance(meta, dict) and meta.get("ret") not in (None, 0):
-            return []
-        return parse_login_developers(res if isinstance(res, dict) else {})
+        if not (isinstance(meta, dict) and meta.get("ret") not in (None, 0)):
+            devs = parse_login_developers(res if isinstance(res, dict) else {})
+            if devs:
+                return devs
 
-    async def _switch_developer(self, developer_id: str) -> dict[str, Any]:
+        # 3) 兜底：当前主体
+        if cur_id:
+            return [{"id": cur_id, "name": ""}]
+        return []
+
+    async def _switch_developer(self, developer_id: str, event: AstrMessageEvent | None = None) -> dict[str, Any]:
         """切换开发者主体并更新本地凭证；切换后清空机器人绑定。"""
-        c = self._creds()
-        devs = await self._developers()
+        c = self._creds(event)
+        devs = await self._developers(event)
         if developer_id not in {str(d.get("id") or "") for d in devs}:
             return {"ok": False, "error": "主体序号不存在"}
         res, cookies = await API.v2_switch_developer(
@@ -536,24 +566,27 @@ class QQDashPlugin(WebApiMixin, Star):
         return {"ok": True}
 
     @staticmethod
-    def _bot_apps() -> list[dict[str, Any]]:
+    @staticmethod
+    def _bot_apps(event: AstrMessageEvent | None = None) -> list[dict[str, Any]]:
         try:
-            raw = store.load_creds(self._uid(event)).get("bot_apps") or "[]"
+            uid = QQDashPlugin._uid(event)
+            raw = store.load_creds(uid).get("bot_apps") or "[]"
             apps = json.loads(raw) if isinstance(raw, str) else raw
             return apps if isinstance(apps, list) else []
         except (TypeError, ValueError):
             return []
 
     @staticmethod
-    def _save_bot_apps(apps: list[dict[str, Any]]) -> None:
-        c = store.load_creds(self._uid(event))
+    def _save_bot_apps(apps: list[dict[str, Any]], event: AstrMessageEvent | None = None) -> None:
+        uid = QQDashPlugin._uid(event)
+        c = store.load_creds(uid)
         c["bot_apps"] = json.dumps(apps, ensure_ascii=False)
-        store.save_creds(c, self._uid(event))
+        store.save_creds(c, uid)
 
     @staticmethod
-    def _bot_name(appid: str) -> str:
+    def _bot_name(appid: str, event: AstrMessageEvent | None = None) -> str:
         appid = str(appid or "")
-        for a in QQDashPlugin._bot_apps():
+        for a in QQDashPlugin._bot_apps(event):
             if str(a.get("appid") or "") == appid:
                 return str(a.get("name") or "未命名")
         return ""
@@ -698,11 +731,11 @@ class QQDashPlugin(WebApiMixin, Star):
         if not store.creds_ready(self._uid(event)):
             await self._send_md(event, self._mention(event) + "\n❌ 尚未登录，请先 `q登录`")
             return
-        devs = await self._developers()
+        devs = await self._developers(event)
         if not devs:
             await self._send_md(event, self._mention(event) + "\n❌ 获取主体列表失败，请重新登录")
             return
-        c = self._creds()
+        c = self._creds(event)
         current = str(c.get("developerId") or c.get("developer_id_lite") or "")
         lines = [self._mention(event) + "\n📋 开发者主体（仅显示本机序号）"]
         for i, d in enumerate(devs, 1):
@@ -736,12 +769,12 @@ class QQDashPlugin(WebApiMixin, Star):
                 [[self._btn("📋 主体列表", "qdash_developers", 1)]],
             )
             return
-        devs = await self._developers()
+        devs = await self._developers(event)
         idx = int(arg) - 1
         if not (0 <= idx < len(devs)):
             await self._send_md(event, self._mention(event) + "\n❌ 主体序号不存在")
             return
-        res = await self._switch_developer(str(devs[idx].get("id") or ""))
+        res = await self._switch_developer(str(devs[idx].get("id") or ""), event)
         if not res.get("ok"):
             await self._send_md(event, self._mention(event) + f"\n❌ {res.get('error', '切换失败')}")
             return
@@ -782,10 +815,18 @@ class QQDashPlugin(WebApiMixin, Star):
                 res = await login.select_developer(first_id)
                 status = res.get("status")
         if status == "logged_in":
-            store.save_creds(res.get("creds") or {}, self._uid(event))
+            creds = res.get("creds") or {}
+            # 登录时一并保存开发者主体列表，供后续多主体切换使用，
+            # 避免再依赖 developer_list 接口（该接口常返回 ret=1001）。
+            devs = res.get("developers") or []
+            if devs:
+                import json as _json
+                creds["developers"] = _json.dumps(devs, ensure_ascii=False)
+            store.save_creds(creds, self._uid(event))
             self._login_clients.pop(user_id, None)
             store.pop_task(user_id)
-            await self._send_md(event, self._mention(event) + "\n✅ 登录成功，凭证已保存在服务器本地", [[self._btn("查看机器人", "qdash_bots", 1)]])
+            extra = f"（{len(devs)} 个主体）" if devs else ""
+            await self._send_md(event, self._mention(event) + f"\n✅ 登录成功{extra}，凭证已保存在服务器本地", [[self._btn("查看机器人", "qdash_bots", 1)]])
         elif status == "failed":
             self._login_clients.pop(user_id, None)
             await self._send_md(event, self._mention(event) + f"\n❌ 登录失败：{res.get('error', '未知错误')}")
@@ -812,7 +853,7 @@ class QQDashPlugin(WebApiMixin, Star):
                 [[self._btn("📷 扫码登录", "qdash_login", 1)]],
             )
             return
-        apps = self._fetch_bot_apps()
+        apps = self._fetch_bot_apps(event)
         if apps:
             await self._send_md(
                 event,
@@ -832,10 +873,10 @@ class QQDashPlugin(WebApiMixin, Star):
             ],
         )
 
-    def _fetch_bot_apps(self) -> list[dict[str, Any]]:
+    def _fetch_bot_apps(self, event: AstrMessageEvent | None = None) -> list[dict[str, Any]]:
         """取本地缓存的机器人列表（用于判断是否已有可用登录态）"""
         try:
-            return self._bot_apps()
+            return self._bot_apps(event)
         except Exception:
             return []
 
@@ -955,8 +996,8 @@ class QQDashPlugin(WebApiMixin, Star):
 
 
 
-    async def _fetch_bot_data(self, days: int, appid: str | None = None) -> dict[str, Any]:
-        cred = self._cred_args()
+    async def _fetch_bot_data(self, days: int, appid: str | None = None, event: AstrMessageEvent | None = None) -> dict[str, Any]:
+        cred = self._cred_args(event)
         if appid:
             cred["appid"] = str(appid)
         if not cred.get("appid"):
@@ -976,13 +1017,18 @@ class QQDashPlugin(WebApiMixin, Star):
             API.get_bot_data(**cred, data_type=2),
             API.get_bot_data(**cred, data_type=3),
         )
-        msg = d1.get("data", {}).get("msg_data", [])
-        grp = d2.get("data", {}).get("group_data", [])
-        fri = d3.get("data", {}).get("friend_data", [])
-        n = min(len(msg), len(grp), len(fri), days)
+        msg = (d1.get("data") or {}).get("msg_data") or []
+        grp = (d2.get("data") or {}).get("group_data") or []
+        fri = (d3.get("data") or {}).get("friend_data") or []
+        # 三个 data_type 各自可能为空（如某天没有好友数据），
+        # 不能直接取 min，否则一个为空就整体没数据。
+        # 以消息数据为主，群/好友按索引缺失时补空。
+        n = min(len(msg), days) if msg else 0
         rows = []
         for i in range(n - 1, -1, -1):
-            m, g, f = msg[i], grp[i], fri[i]
+            m = msg[i]
+            g = grp[i] if i < len(grp) else {}
+            f = fri[i] if i < len(fri) else {}
             rows.append({
                 "date": str(m.get("报告日期", "")),
                 "dau": m.get("上行消息人数", "0"),
@@ -994,7 +1040,12 @@ class QQDashPlugin(WebApiMixin, Star):
                 "friends": f.get("现有好友数", "0"),
                 "used_friends": f.get("已使用好友数", "0"),
             })
-        return {"rows": rows, "error": next((x.get("msg") for x in (d1, d2, d3) if x.get("retcode", 0) != 0), None)}
+        err = None
+        for resp in (d1, d2, d3):
+            if resp.get("retcode", 0) != 0:
+                err = resp.get("msg") or f"retcode={resp.get('retcode')}"
+                break
+        return {"rows": rows, "error": err if not rows else None}
 
     @filter.command("q机器人")
     async def cmd_bots(self, event: AstrMessageEvent):
@@ -1084,7 +1135,7 @@ class QQDashPlugin(WebApiMixin, Star):
         self._track(event, "q切换机器人")
         """q切换机器人 <序号> — 切换 DAU 查询的机器人"""
         arg = event.message_str.strip().replace("q切换机器人", "").strip()
-        apps = self._bot_apps()
+        apps = self._bot_apps(event)
         if not apps:
             await self._send_md(
                 event,
@@ -1127,7 +1178,7 @@ class QQDashPlugin(WebApiMixin, Star):
         arg = event.message_str.strip().replace("q数据", "").strip()
         tokens = arg.split()
         if appid is None and len(tokens) >= 2 and tokens[1].isdigit():
-            apps = self._bot_apps()
+            apps = self._bot_apps(event)
             idx = int(tokens[1]) - 1
             if 0 <= idx < len(apps):
                 appid = str(apps[idx].get("appid") or "")
@@ -1140,7 +1191,7 @@ class QQDashPlugin(WebApiMixin, Star):
             days = days or (max(1, min(30, int(raw_days))) if raw_days else 7)
         except ValueError:
             days = 7
-        data = await self._fetch_bot_data(days, appid=appid)
+        data = await self._fetch_bot_data(days, appid=appid, event=event)
         if data["error"] or not data["rows"]:
             await self._send_md(event, self._mention(event) + "\n❌ 后台数据获取失败，登录态可能已失效，请重新 `q登录`")
             return
@@ -1153,8 +1204,8 @@ class QQDashPlugin(WebApiMixin, Star):
         except (TypeError, ValueError):
             page = 1
         show = all_show[(page - 1) * page_size: page * page_size]
-        current_appid = self._cred_args().get("appid") or ""
-        label = self._bot_name(current_appid) or "当前机器人"
+        current_appid = self._cred_args(event).get("appid") or ""
+        label = self._bot_name(current_appid, event) or "当前机器人"
         page_note = f" · 第 {page}/{total_pages} 页" if total_pages > 1 else ""
         lines = [self._mention(event) + f"\n📊 **后台报表 DAU · {label}**\n> 来源：QQ 开放平台运营数据，近 {len(all_show)} 天{page_note}"]
         for r in show:
@@ -1210,10 +1261,10 @@ class QQDashPlugin(WebApiMixin, Star):
         """同时展示后台与本地 DAU，明确标注来源"""
         if not await self._require_login(event):
             return
-        backend = await self._fetch_bot_data(7)
+        backend = await self._fetch_bot_data(7, event=event)
         local = store.local_dau(7)
-        current_appid = self._cred_args().get("appid") or ""
-        label = self._bot_name(current_appid) or "当前机器人"
+        current_appid = self._cred_args(event).get("appid") or ""
+        label = self._bot_name(current_appid, event) or "当前机器人"
         lines = [self._mention(event) + "\n📊 **DAU 双口径对比**"]
         lines.append(f"\n【来源 A：QQ 开放平台运营数据 · {label}】")
         for r in backend["rows"][-5:]:
@@ -1434,9 +1485,12 @@ class QQDashPlugin(WebApiMixin, Star):
         prompt = self._build_usage_prompt(stats)
         text = ""
         try:
+            ctx = getattr(self, "context", None)
+            if ctx is None:
+                raise RuntimeError("插件上下文未初始化，无法调用模型")
             umo = str(getattr(event, "unified_msg_origin", "") or "")
-            provider_id = await self.context.get_current_chat_provider_id(umo)
-            resp = await self.context.llm_generate(
+            provider_id = await ctx.get_current_chat_provider_id(umo)
+            resp = await ctx.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=prompt,
                 system_prompt="你是数据分析助手，输出简洁直接的中文分析，不要客套话。",
@@ -1552,7 +1606,7 @@ class QQDashPlugin(WebApiMixin, Star):
                 idx = int(action.split("_", 2)[2]) - 1
             except (IndexError, ValueError):
                 idx = -1
-            apps = self._bot_apps()
+            apps = self._bot_apps(event)
             if not (0 <= idx < len(apps)):
                 await self._send_md(
                     event,
@@ -1591,12 +1645,12 @@ class QQDashPlugin(WebApiMixin, Star):
             if not event.is_admin():
                 await self._send_md(event, self._mention(event) + "\n❌ 切换主体只有主人能点")
                 return
-            devs = await self._developers()
+            devs = await self._developers(event)
             idx = int(m.group(1)) - 1
             if not (0 <= idx < len(devs)):
                 await self._send_md(event, self._mention(event) + "\n❌ 主体序号已失效，请重新点「主体列表」")
                 return
-            res = await self._switch_developer(str(devs[idx].get("id") or ""))
+            res = await self._switch_developer(str(devs[idx].get("id") or ""), event)
             if not res.get("ok"):
                 await self._send_md(event, self._mention(event) + f"\n❌ {res.get('error', '切换失败')}")
                 return

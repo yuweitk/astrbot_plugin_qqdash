@@ -67,10 +67,13 @@ _CRED_KEYS = (
     "uin", "developerId", "developer_id_lite", "ticket",
     "qticket", "qticket_lite", "b_token", "skey", "p_skey",
     "appid", "appId", "app_id", "bot_appid", "bot_apps",
+    # 登录时拿到的开发者主体列表（JSON 字符串），用于多主体切换。
+    # 不存的话后续只能再查 developer_list 接口，而该接口常返回 ret=1001。
+    "developers",
 )
 
-# 未传 user_id 时的兜底归属（WebUI 无用户概念时使用）
-DEFAULT_USER = "_default"
+# 未传 user_id 时的兜底归属（对齐 Elaina：WebUI 统一用 web_user）
+DEFAULT_USER = "web_user"
 
 
 def _clean_cred(creds: dict[str, Any]) -> dict[str, Any]:
@@ -145,8 +148,36 @@ def _save_raw(raw: dict[str, Any]) -> None:
     _atomic_write(CRED_FILE, {"users": raw.get("users") or {}})
 
 
+def _resolve_user(user_id: str) -> str:
+    """把请求的 user_id 解析成实际有账号的用户键（与 load_creds 的回退一致）。
+
+    WebUI 不传 user_id → web_user；若 web_user 没有账号，
+    回退到 web_user、再回退到唯一有账号的用户。
+    """
+    raw = _load_raw()
+    users = raw.get("users") or {}
+
+    def has(uid: str) -> bool:
+        b = users.get(uid) or {}
+        return bool(b.get("accounts"))
+
+    if has(user_id):
+        return user_id
+    if user_id != DEFAULT_USER and has(DEFAULT_USER):
+        return DEFAULT_USER
+    valid = [u for u in users if has(u)]
+    if len(valid) == 1:
+        return valid[0]
+    return user_id
+
+
 def save_creds(creds: dict[str, Any], user_id: str = DEFAULT_USER) -> None:
-    """保存/更新该用户的一个账号，并设为该用户的当前账号。"""
+    """保存/更新该用户的一个账号，并设为该用户的当前账号。
+
+    注意：这里不做任何「回退到其他用户」的处理。
+    每个 user_id 拥有独立账号池，B 登录绝不能写进 A 的池子，
+    否则多人共用一个机器人时会互相覆盖凭证。
+    """
     clean = _clean_cred(creds)
     if not clean:
         return
@@ -162,18 +193,25 @@ def save_creds(creds: dict[str, Any], user_id: str = DEFAULT_USER) -> None:
 
 
 def load_creds(user_id: str = DEFAULT_USER) -> dict[str, Any]:
-    """返回该用户「当前账号」的凭证；没有则返回空字典。"""
+    """返回该用户「当前账号」的凭证；没有则返回空字典。
+
+    严格隔离（对齐 Elaina 的 _check_login：只读自己的 key，无任何回退）：
+    每个 user_id 只看自己的账号池，绝不返回别人的凭证。
+    WebUI 用 web_user，群内用户用自己的 QQ ID，二者互不干扰。
+    """
     raw = _load_raw()
     bucket = (raw.get("users") or {}).get(user_id) or {}
     accounts = bucket.get("accounts") or {}
     cur = str(bucket.get("current") or "")
     if cur in accounts:
         return dict(accounts[cur])
+    if len(accounts) == 1:
+        return dict(next(iter(accounts.values())))
     return {}
 
 
 def list_accounts(user_id: str = DEFAULT_USER) -> list[dict[str, Any]]:
-    """列出该用户的全部账号（脱敏）。"""
+    """列出该用户的全部账号（脱敏）。严格隔离，不跨用户回退。"""
     raw = _load_raw()
     bucket = (raw.get("users") or {}).get(user_id) or {}
     cur = str(bucket.get("current") or "")
@@ -485,17 +523,18 @@ def usage_stats(days: int = 7, known_commands: list[str] | None = None) -> dict[
         total = v.get("total", 0)
         if total <= 0:
             continue
-        days = v.get("days", {}) or {}
+        # 注意：变量名不能叫 days，否则会覆盖函数参数 days（统计区间天数）
+        day_map = v.get("days", {}) or {}
         ranking.append({
             "command": k,
             "total": total,
-            "today": days.get(today, 0),
+            "today": day_map.get(today, 0),
             "users": len(v.get("users", {})),
-            "recent": sum(days.get(d, 0) for d in date_set),
+            "recent": sum(day_map.get(d, 0) for d in date_set),
             # 以下字段让面板能展示更细的画像
-            "active_days": sum(1 for c in days.values() if c > 0),
+            "active_days": sum(1 for c in day_map.values() if c > 0),
             "avg_per_day": round(
-                sum(days.get(d, 0) for d in date_set) / max(1, len([d for d in date_set if days.get(d, 0) > 0])), 2
+                sum(day_map.get(d, 0) for d in date_set) / max(1, len([d for d in date_set if day_map.get(d, 0) > 0])), 2
             ),
             "peak_hour": (max(v.get("hours", {}) or {}, key=lambda h: v["hours"][h])
                           if v.get("hours") else ""),
