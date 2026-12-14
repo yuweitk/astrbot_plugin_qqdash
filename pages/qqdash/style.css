@@ -56,13 +56,15 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
   display: flex; align-items: center; gap: 12px;
   padding: 9px 10px; font-size: 13px;
   border-radius: 8px;
+  min-width: 0;           /* 关键：允许子元素收缩，避免撑破容器 */
   transition: background .15s;
 }
 .usage-row:hover { background: #f6f8fb; }
 .usage-row + .usage-row { border-top: 1px solid #f2f4f7; }
 
 .usage-name {
-  flex: 0 0 190px;
+  flex: 0 1 190px;
+  min-width: 0;           /* 关键：长指令名可省略而不是撑开 */
   display: flex; align-items: center; gap: 8px;
   color: #2b3038;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -80,7 +82,7 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 .usage-row:nth-child(3) .usage-rank { background: #f0d2b0; color: #6b4420; }
 
 .usage-bar {
-  flex: 1; min-width: 60px; height: 8px;
+  flex: 1 1 auto; min-width: 40px; height: 8px;
   background: #eef1f5; border-radius: 5px; overflow: hidden;
 }
 .usage-bar i {
@@ -93,6 +95,32 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
   color: #2b3038; font-weight: 600; font-variant-numeric: tabular-nums;
 }
 .usage-num small { display: block; color: #9aa1ab; font-weight: 400; margin-top: 2px; }
+
+/* 手机端：改为两行布局，彻底避免横向溢出 */
+@media (max-width: 640px) {
+  .usage-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "name num"
+      "bar  bar";
+    gap: 6px 10px;
+    padding: 10px 8px;
+  }
+  .usage-name { grid-area: name; flex: 1 1 auto; width: auto; }
+  .usage-bar { grid-area: bar; width: 100%; min-width: 0; }
+  .usage-num {
+    grid-area: num; flex: 0 0 auto; width: auto;
+    font-size: 13px; white-space: nowrap;
+  }
+  .usage-num small { display: inline; margin-left: 4px; margin-top: 0; }
+}
+
+/* 极窄屏进一步压缩 */
+@media (max-width: 400px) {
+  .usage-num small { display: none; }   /* 只留次数，细节省掉 */
+  .usage-name { font-size: 13px; }
+}
 
 /* ── 功能统计多维面板 ── */
 .stat-grid {
@@ -440,3 +468,29 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 .noti-time { font-size: 12px; color: #9aa1ab; margin-top: 6px; }
 
 .empty-hint { color: #9aa1ab; font-size: 13px; padding: 14px 0; text-align: center; }
+
+/* ── 移动端全局防溢出（数据总览/通知/白名单/事件）── */
+@media (max-width: 640px) {
+  .wrap { padding: 16px 12px 48px; }
+  .page-tabs { flex-wrap: wrap; gap: 6px; }
+  .ptab { flex: 1 1 auto; min-width: 0; font-size: 12px; padding: 7px 8px; }
+
+  .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .kpi { padding: 10px 12px; }
+  .kpi-val { font-size: 18px; }
+
+  /* 明细表横向滚动，不撑破页面 */
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .table-wrap table { font-size: 12px; }
+  .table-wrap th, .table-wrap td { padding: 7px 8px; }
+
+  .noti-item { padding: 10px 12px; }
+  .noti-content { font-size: 12px; }
+
+  /* 搜索框和按钮占满一行 */
+  .usage-tools { flex-direction: column; align-items: stretch; gap: 6px; }
+  .usage-tools input { width: 100%; box-sizing: border-box; }
+}
+
+/* 长文本/长指令名一律省略，不撑破 */
+.usage-name, .noti-title, .noti-content { overflow-wrap: anywhere; word-break: break-word; }
