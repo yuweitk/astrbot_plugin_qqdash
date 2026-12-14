@@ -340,6 +340,10 @@ class QQDashPlugin(WebApiMixin, Star):
             )
             pat_str = _re.compile(r'"([^"\n]{1,12})"')
             cjk = _re.compile(r"^[\u4e00-\u9fff]{2,12}$")
+            # 匹配「字典形式的命令表」：{"抽老婆": (handler, ...), "查老婆": ...}
+            # animewifex 的 _init_commands 用 table = {...} 定义指令，
+            # 不是 @filter.command，必须单独识别。
+            pat_dict_key = _re.compile(r'["\']([^"\'\n]{2,12})["\']\s*:\s*\(')
 
             for py in plugins_dir.glob("*/**/*.py"):
                 if "astrbot_plugin_qqdash" in str(py):
@@ -357,6 +361,11 @@ class QQDashPlugin(WebApiMixin, Star):
                         cand = s.group(1)
                         if cjk.match(cand):
                             words.add(cand)
+                # 字典形式的命令表（如 animewifex 的 table）
+                for m in pat_dict_key.finditer(txt):
+                    cand = m.group(1)
+                    if cjk.match(cand) or re.match(r"^[a-zA-Z]{2,12}$", cand):
+                        words.add(cand)
         except Exception:
             pass
 
