@@ -122,9 +122,11 @@ class QQDashPlugin(WebApiMixin, Star):
 
         要点：
         1. 本钩子优先级已提到最高，确保在其它插件 stop_event 之前执行；
-        2. 先按「已注册 command 名」精确匹配；
+        2. 先按「已注册 command 名」精确匹配，命中即记录真实指令名；
         3. 匹配不到但用户确实带了指令前缀（/ ! 等）的，记为「其它:xxx」，
-           这样正则类插件、平台侧指令也能进统计，不再被静默丢弃。
+           这样正则类插件、平台侧指令也能进统计；
+        4. 无前缀的普通消息不统计。以前会靠关键词白名单去猜，
+           结果把「分手」「fs」这类词所在的闲聊也记成指令，已移除。
         """
         try:
             parts = [
@@ -156,18 +158,14 @@ class QQDashPlugin(WebApiMixin, Star):
                     store.track_command(name, str(event.get_sender_id()))
                     self._mark_tracked(event)
                     return
-            # 兜底：没匹配到注册指令
-            # - 带前缀（/ ! 等）：也要校验，避免把「/随机丛雨」这类
-            #   非插件指令（外部机器人、测试消息）算进来
-            # - 无前缀：只认仍在用 KeywordRoute 的插件暴露的关键词
-            head = re.split(r"\s+", text)[0][:12]
-            if re.match(r"^[/#／!！.。]", raw):
-                if QQDashPlugin._is_real_command(head, text):
-                    store.track_command(f"其它:{head}", str(event.get_sender_id()))
-                    self._mark_tracked(event)
+            # 兜底：只统计带前缀（/ ! 等）且确实对应本机器人指令的消息。
+            # 无前缀的普通消息一律不统计——「消息里含关键词就当指令」这条路
+            # 已经砍掉，它正是把普通聊天误记成指令调用的根源。
+            if not re.match(r"^[/#／!！.。]", raw):
                 return
-            if self._looks_like_keyword_command(event, text):
-                store.track_command(f"关键词:{head}", str(event.get_sender_id()))
+            head = re.split(r"\s+", text)[0][:12]
+            if QQDashPlugin._is_real_command(head, text):
+                store.track_command(f"其它:{head}", str(event.get_sender_id()))
                 self._mark_tracked(event)
         except Exception:
             pass
@@ -178,11 +176,11 @@ class QQDashPlugin(WebApiMixin, Star):
 
         优先级：
         1. 命中已注册 CommandFilter 指令名 → 是；
-        2. 命中关键词白名单 → 是；
-        3. 命中各插件源码里 @filter.command("xxx") 的指令名 → 是；
-        4. 其他（外部机器人指令、随手打的 /xxx、测试消息）→ 否。
+        2. 命中各插件源码里 @filter.command("xxx") 的指令名 → 是；
+        3. 其他（外部机器人指令、随手打的 /xxx、测试消息）→ 否。
 
         避免「/随机丛雨」这类不是本机器人指令的消息被统计进去。
+        不再查关键词白名单：关键词统计路径已整体移除。
         """
         try:
             if not head:
@@ -195,10 +193,6 @@ class QQDashPlugin(WebApiMixin, Star):
             for name in QQDashPlugin._source_commands():
                 if head == name or text.startswith(name):
                     return True
-            # 3) 仍在用 KeywordRoute 关键词路由的插件
-            for w in QQDashPlugin._keyword_whitelist():
-                if head == w or text.startswith(w):
-                    return True
             return False
         except Exception:
             return False
@@ -208,7 +202,6 @@ class QQDashPlugin(WebApiMixin, Star):
         """插件目录签名：任一插件目录的 mtime/数量变化就失效缓存。
 
         这样后安装的插件无需重启即可被扫描到。
-        禁用名单也进签名：禁/启用插件后关键词缓存要跟着重算。
         """
         try:
             from pathlib import Path as _P
@@ -222,8 +215,7 @@ class QQDashPlugin(WebApiMixin, Star):
                     parts.append(f"{d.name}:{int(d.stat().st_mtime)}")
                 except OSError:
                     continue
-            disabled = ",".join(sorted(QQDashPlugin._disabled_plugins()))
-            return "|".join(parts) + f"#disabled={disabled}"
+            return "|".join(parts)
         except Exception:
             return ""
 
@@ -301,166 +293,10 @@ class QQDashPlugin(WebApiMixin, Star):
         return names
 
     @staticmethod
-    def _disabled_plugins() -> set[str]:
-        """当前被禁用的插件名集合。
-
-        禁用插件只是不再加载，文件仍留在 plugins/ 目录下。源码扫描如果不排除它们，
-        就会把「抽老婆」「分手」「fs」这类已下线插件的关键词也算进统计，
-        用户打一句「分手」就被记成指令调用——这正是之前误统计的来源。
-        """
-        try:
-            from astrbot.core.star.star import star_registry
-
-            cfg = None
-            for star in star_registry:
-                ctx = getattr(star, "context", None)
-                if ctx is not None and hasattr(ctx, "get_config"):
-                    cfg = ctx.get_config()
-                    break
-            if cfg is None:
-                return set()
-            raw = cfg.get("disabled_plugins") or []
-            return {str(x) for x in raw if str(x).strip()}
-        except Exception:
-            return set()
-
-    @staticmethod
-    def _keyword_whitelist() -> set[str]:
-        """仍在用 KeywordRoute 关键词路由的插件所暴露的关键词。
-
-        现在绝大多数插件（含 animewifex、wifepicker）都把指令注册成了
-        AstrBot 标准指令（@filter.command），走 _registered_commands 那条路，
-        不需要再靠源码扫描去猜。
-
-        这里只保留一类来源：插件源码里显式的 KeywordRoute(keyword="xxx")。
-        以前还会扫「字典形式的命令表」（table = {"抽老婆": (...)}）和
-        内置关键词列表，那些是给「监听所有消息自己匹配」的旧写法用的；
-        指令改注册后源码里已经没有这张表，继续扫只会把文档、提示语里
-        成串的中文误当成指令，反而污染统计。
-        """
-        sig = QQDashPlugin._plugins_signature()
-        cache = getattr(QQDashPlugin, "_kw_cache", None)
-        cached_sig = getattr(QQDashPlugin, "_kw_cache_sig", None)
-        if cache is not None and cached_sig == sig:
-            return cache
-
-        words: set[str] = set()
-        try:
-            import re as _re
-            from pathlib import Path as _P
-
-            plugins_dir = _P(__file__).resolve().parent.parent
-            pat_kw = _re.compile(r'keyword\s*=\s*["\']([^"\']{1,20})["\']')
-            disabled = QQDashPlugin._disabled_plugins()
-
-            for py in plugins_dir.glob("*/**/*.py"):
-                # 插件目录名就是插件名（astrbot_plugin_xxx）
-                if py.parent.name == "astrbot_plugin_qqdash":
-                    continue
-                try:
-                    rel = py.relative_to(plugins_dir)
-                except ValueError:
-                    continue
-                plugin_name = rel.parts[0] if rel.parts else ""
-                if plugin_name in disabled:
-                    # 已禁用的插件不会响应任何消息，它声明的关键词记了也是误记
-                    continue
-                try:
-                    if py.stat().st_size > 2_000_000:
-                        continue
-                    txt = py.read_text(encoding="utf-8", errors="ignore")
-                except OSError:
-                    continue
-                if "KeywordRoute" not in txt:
-                    continue
-                for m in pat_kw.finditer(txt):
-                    words.add(m.group(1))
-        except Exception:
-            pass
-
-        QQDashPlugin._kw_cache = words
-        QQDashPlugin._kw_cache_sig = sig
-        return words
-
-    @staticmethod
-    def _looks_like_keyword_command(event: AstrMessageEvent, text: str) -> bool:
-        """判断一条无前缀消息是否真的是「关键词指令」。
-
-        与之前版本不同：不再靠长度/符号猜，而是查插件暴露的关键词白名单。
-        命中白名单才记录，否则一律不记——避免把普通聊天、机器人输出
-        （语录、表情包、发言排行）误统计成指令。
-        """
-        try:
-            # is_bot_message 在部分实现里是方法、部分是属性，统一取值
-            is_bot = getattr(event, "is_bot_message", False)
-            if callable(is_bot):
-                try:
-                    is_bot = is_bot()
-                except Exception:
-                    is_bot = False
-            if is_bot:
-                return False
-            try:
-                self_id = str(event.get_self_id() or "")
-                if self_id and str(event.get_sender_id()) == self_id:
-                    return False
-            except Exception:
-                pass
-            t = text.strip()
-            if not t or len(t) > 20:
-                return False
-            words = QQDashPlugin._keyword_whitelist()
-            if not words:
-                return False
-            # 完全匹配，或「关键词 + 参数」形式
-            for w in words:
-                if t == w or t.startswith(w + " "):
-                    return True
-            return False
-        except Exception:
-            return False
-
-    @staticmethod
     def _mark_tracked(event: AstrMessageEvent) -> None:
         """标记这条消息已统计，避免事后兜底重复记录。"""
         try:
             event.set_extra("_qdash_tracked", True)
-        except Exception:
-            pass
-
-    @filter.event_message_type(
-        EventMessageType.GROUP_MESSAGE | EventMessageType.PRIVATE_MESSAGE,
-        priority=-1000,  # 最低优先级：在所有插件之后执行，兜住关键词类指令
-    )
-    async def on_message_after(self, event: AstrMessageEvent):
-        """事后兜底：被其它插件 stop 掉、且没被前面规则识别的消息，也算一次指令调用。
-
-        这样仍在用「监听所有消息 + 自己 match 关键词」写法的插件
-        （不注册 CommandFilter，例如部分带 KeywordRoute 的插件）也能进统计。
-        已经注册成标准指令的插件不需要走到这里，前面的钩子会先认出来。
-        """
-        try:
-            if getattr(event, "event_kind", "message") != "message":
-                return
-            if event.get_extra("_qdash_tracked"):
-                return
-            if not event.is_stopped():
-                return  # 没被任何插件消费 → 普通聊天，不计
-            text = (event.get_message_str() or "").strip()
-            if not text:
-                return
-            text = re.sub(r"^\[At:[^\]]+\]\s*", "", text)
-            text = re.sub(r"^@\S+\s*", "", text)
-            text = re.sub(r"^[/#／!！.。]+\s*", "", text).strip()
-            if not text:
-                return
-            # 同样要过滤：机器人自己发的消息、长句、卡片类内容，
-            # 否则语录/发言排行等插件 stop 掉的一切都会被算成指令。
-            if not self._looks_like_keyword_command(event, text):
-                return
-            head = re.split(r"\s+", text)[0][:12]
-            store.track_command(f"插件响应:{head}", str(event.get_sender_id()))
-            self._mark_tracked(event)
         except Exception:
             pass
 

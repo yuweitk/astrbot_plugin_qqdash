@@ -585,8 +585,10 @@ def usage_stats(days: int = 7, known_commands: list[str] | None = None) -> dict[
                           if v.get("hours") else ""),
             "first_at": v.get("first_at", 0),
             "last_at": v.get("last_at", 0),
+            # 「关键词」「插件响应」两类统计路径已移除，只保留历史数据的兼容显示
             "category": ("按钮" if k.startswith("按钮:")
                          else "关键词" if k.startswith("关键词:")
+                         else "插件响应" if k.startswith("插件响应:")
                          else "其它" if k.startswith("其它:")
                          else "指令"),
         })
