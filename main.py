@@ -38,7 +38,9 @@ API = QQBotAPI()
 class QQDashPlugin(WebApiMixin, Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context)
-        self.config = config or {}
+        # config 保留在签名里：AstrBot 会按这个位置注入插件配置。
+        # 本插件目前没有可配置项（原 _conf_schema.json 的 need_prefix 从未被读取），
+        # 所以不再保存到实例上。
         self.md_sender = QQMarkdownSender()
         self._login_clients: dict[str, QQScanLogin] = {}
         self._register_web_apis()
