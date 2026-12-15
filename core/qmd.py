@@ -114,6 +114,50 @@ def truncate_markdown(content: str, limit: int = MAX_MD_CHARS) -> str:
     return head.rstrip() + "\n\n*（内容过长，已省略部分）*"
 
 
+# ── 模板卡片（markdown template / custom_template_id）──
+#
+# 两种 markdown 形态：
+#   native  —— markdown.content 直接写正文，QQ 渲染原生 markdown（qmd 默认）
+#   template —— markdown.custom_template_id + markdown.params，走开放平台后台
+#               建好的模板卡片，呈现为居中灰底卡片（截图里那种效果）
+#
+# 模板必须在 QQ 开放平台后台创建，代码无法凭空生成 id；
+# 这里只负责把参数按 QQ 要求的数组结构塞进 payload。
+
+def build_template_markdown(
+    template_id: str,
+    params: list[dict[str, Any]] | None = None,
+    *,
+    keys: list[str] | None = None,
+    values: list[str] | None = None,
+) -> dict[str, Any]:
+    """构造模板卡片的 markdown 字段。
+
+    QQ 的 params 结构是 [{key: "text", values: ["..."]}, ...]，
+    这里同时支持直接传 params 或用 keys/values 两个平行数组。
+    """
+    md: dict[str, Any] = {"custom_template_id": template_id}
+
+    items: list[dict[str, Any]] = []
+    if params:
+        items = [dict(p) for p in params if isinstance(p, dict)]
+    elif keys and values:
+        for k, v in zip(keys, values):
+            items.append({"key": str(k), "values": [str(v)]})
+
+    # QQ 要求每个 key 恰好一个 value，多余的会整条拒发
+    cleaned = []
+    for it in items:
+        k = str(it.get("key") or "").strip()
+        vals = it.get("values")
+        if not k or not isinstance(vals, list) or not vals:
+            continue
+        cleaned.append({"key": k, "values": [str(vals[0])]})
+    if cleaned:
+        md["params"] = cleaned
+    return md
+
+
 def compress_image(data: bytes, suffix: str) -> tuple[bytes, str, int, int]:
     """压缩图片，返回 (数据, 文件名后缀, 宽, 高)
 
@@ -354,6 +398,87 @@ class QQMarkdownSender:
             except Exception as retry_exc:
                 logger.error(f"[老婆MD] 主动消息发送也失败：{retry_exc}")
                 return False
+
+        try:
+            event._has_send_oper = True
+        except Exception:
+            pass
+        return True
+
+    async def send_template(
+        self,
+        event: Any,
+        template_id: str,
+        params: list[dict[str, Any]] | None = None,
+        keyboard: dict | None = None,
+        *,
+        keys: list[str] | None = None,
+        values: list[str] | None = None,
+    ) -> bool:
+        """发送模板卡片（custom_template_id + params），可带内联键盘。
+
+        与 send() 的区别：send 走原生 markdown.content，这里走后台建好的模板，
+        呈现为居中灰底卡片。模板 id 必须在 QQ 开放平台后台创建。
+        """
+        if not template_id:
+            return False
+        raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+        if raw is None:
+            return False
+        api = self._api(event)
+
+        group_openid = getattr(raw, "group_openid", None)
+        author = getattr(raw, "author", None)
+        user_openid = getattr(raw, "user_openid", None) or getattr(
+            author, "user_openid", None
+        )
+
+        payload: dict[str, Any] = {
+            "markdown": build_template_markdown(
+                template_id, params, keys=keys, values=values
+            ),
+            "msg_type": 2,
+            "msg_seq": random.randint(1, 10000),
+        }
+
+        message_id = str(
+            getattr(getattr(event, "message_obj", None), "message_id", None)
+            or getattr(raw, "id", None)
+            or ""
+        )
+        event_id = str(getattr(raw, "event_id", None) or "")
+        is_interaction = False
+        try:
+            is_interaction = bool(event.is_button_interaction())
+        except Exception:
+            is_interaction = bool(event_id)
+        if is_interaction and event_id:
+            payload["event_id"] = event_id
+        elif message_id:
+            payload["msg_id"] = message_id
+        elif event_id:
+            payload["event_id"] = event_id
+
+        if keyboard and keyboard.get("content", {}).get("rows"):
+            payload["keyboard"] = keyboard
+
+        try:
+            if group_openid:
+                await api.post_group_message(group_openid=group_openid, **payload)
+            elif user_openid:
+                await api.post_c2c_message(openid=user_openid, **payload)
+            else:
+                logger.warning("[QQDash] 模板卡片：无法识别会话场景")
+                return False
+        except Exception as exc:
+            text = str(exc)
+            logger.error(f"[QQDash] 模板卡片发送失败：{text[:200]}")
+            # 模板不存在/未审批时给一次明确提示，方便定位配置问题
+            if "template" in text.lower() or "304" in text:
+                logger.warning(
+                    "[QQDash] 请确认 custom_template_id 已在 QQ 开放平台后台创建并通过审核"
+                )
+            return False
 
         try:
             event._has_send_oper = True

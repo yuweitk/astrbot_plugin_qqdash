@@ -1300,10 +1300,44 @@ class QQDashPlugin(WebApiMixin, Star):
             pass
         content = re.sub(r"^qmd\s*", "", event.message_str, flags=re.S).strip()
         if not content:
-            await self._send_md(event, self._mention(event) + "\n❌ 用法：`qmd <markdown 内容>`\n按钮语法：`按钮[文字,数据,类型,回车,样式]`")
+            await self._send_md(event, self._mention(event) + "\n❌ 用法：`qmd <markdown 内容>`\n按钮语法：`按钮[文字,数据,类型,回车,样式]`\n模板卡片：`qmd 模板:<模板ID> <key>=<value> ...`")
             return
         for old, new in [("\\n", "\n"), ("\\t", "\t"), ("\\r", "\r"), ("\\\\", "\\")]:
             content = content.replace(old, new)
+
+        # ── 模板卡片模式：qmd 模板:<id> key=value key2=value2 ──
+        # 走 QQ 开放平台后台建好的模板，呈现为居中灰底卡片（截图里那种）。
+        m_tpl = re.match(r"^模板[:：]\s*([A-Za-z0-9_\-]+)\s*(.*)$", content, re.S)
+        if m_tpl:
+            tpl_id = m_tpl.group(1).strip()
+            rest = m_tpl.group(2).strip()
+            keys: list[str] = []
+            values: list[str] = []
+            for pair in re.findall(r"([A-Za-z0-9_\u4e00-\u9fff]+)\s*=\s*([^\s]+)", rest):
+                keys.append(pair[0])
+                values.append(pair[1])
+            if not keys:
+                await self._send_md(
+                    event,
+                    self._mention(event)
+                    + "\n❌ 模板模式需要参数：`qmd 模板:<模板ID> key=value`",
+                )
+                return
+            if not supports_markdown(event):
+                await self._send_md(event, self._mention(event) + "\n❌ 模板卡片仅支持 QQ 官方机器人")
+                return
+            ok = await self.md_sender.send_template(
+                event, tpl_id, keys=keys, values=values
+            )
+            if not ok:
+                await self._send_md(
+                    event,
+                    self._mention(event)
+                    + f"\n❌ 模板卡片发送失败（模板ID: {tpl_id}）\n"
+                    "请确认该模板已在 QQ 开放平台后台创建并通过审核",
+                )
+            return
+
         buttons = None
         matches = list(re.finditer(r"按钮\s*\[([^\]]+)\]", content))
         if matches:
