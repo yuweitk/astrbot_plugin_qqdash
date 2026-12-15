@@ -208,6 +208,7 @@ class QQDashPlugin(WebApiMixin, Star):
         """插件目录签名：任一插件目录的 mtime/数量变化就失效缓存。
 
         这样后安装的插件无需重启即可被扫描到。
+        禁用名单也进签名：禁/启用插件后关键词缓存要跟着重算。
         """
         try:
             from pathlib import Path as _P
@@ -221,7 +222,8 @@ class QQDashPlugin(WebApiMixin, Star):
                     parts.append(f"{d.name}:{int(d.stat().st_mtime)}")
                 except OSError:
                     continue
-            return "|".join(parts)
+            disabled = ",".join(sorted(QQDashPlugin._disabled_plugins()))
+            return "|".join(parts) + f"#disabled={disabled}"
         except Exception:
             return ""
 
@@ -299,6 +301,30 @@ class QQDashPlugin(WebApiMixin, Star):
         return names
 
     @staticmethod
+    def _disabled_plugins() -> set[str]:
+        """当前被禁用的插件名集合。
+
+        禁用插件只是不再加载，文件仍留在 plugins/ 目录下。源码扫描如果不排除它们，
+        就会把「抽老婆」「分手」「fs」这类已下线插件的关键词也算进统计，
+        用户打一句「分手」就被记成指令调用——这正是之前误统计的来源。
+        """
+        try:
+            from astrbot.core.star.star import star_registry
+
+            cfg = None
+            for star in star_registry:
+                ctx = getattr(star, "context", None)
+                if ctx is not None and hasattr(ctx, "get_config"):
+                    cfg = ctx.get_config()
+                    break
+            if cfg is None:
+                return set()
+            raw = cfg.get("disabled_plugins") or []
+            return {str(x) for x in raw if str(x).strip()}
+        except Exception:
+            return set()
+
+    @staticmethod
     def _keyword_whitelist() -> set[str]:
         """仍在用 KeywordRoute 关键词路由的插件所暴露的关键词。
 
@@ -325,9 +351,19 @@ class QQDashPlugin(WebApiMixin, Star):
 
             plugins_dir = _P(__file__).resolve().parent.parent
             pat_kw = _re.compile(r'keyword\s*=\s*["\']([^"\']{1,20})["\']')
+            disabled = QQDashPlugin._disabled_plugins()
 
             for py in plugins_dir.glob("*/**/*.py"):
-                if "astrbot_plugin_qqdash" in str(py):
+                # 插件目录名就是插件名（astrbot_plugin_xxx）
+                if py.parent.name == "astrbot_plugin_qqdash":
+                    continue
+                try:
+                    rel = py.relative_to(plugins_dir)
+                except ValueError:
+                    continue
+                plugin_name = rel.parts[0] if rel.parts else ""
+                if plugin_name in disabled:
+                    # 已禁用的插件不会响应任何消息，它声明的关键词记了也是误记
                     continue
                 try:
                     if py.stat().st_size > 2_000_000:
