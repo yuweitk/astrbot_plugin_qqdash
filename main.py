@@ -159,27 +159,18 @@ class QQDashPlugin(WebApiMixin, Star):
             # 兜底：没匹配到注册指令
             # - 带前缀（/ ! 等）：也要校验，避免把「/随机丛雨」这类
             #   非插件指令（外部机器人、测试消息）算进来
-            # - 无前缀：必须命中关键词白名单才记录
+            # - 无前缀：只认仍在用 KeywordRoute 的插件暴露的关键词
             head = re.split(r"\s+", text)[0][:12]
             if re.match(r"^[/#／!！.。]", raw):
                 if QQDashPlugin._is_real_command(head, text):
                     store.track_command(f"其它:{head}", str(event.get_sender_id()))
                     self._mark_tracked(event)
                 return
-                return
             if self._looks_like_keyword_command(event, text):
                 store.track_command(f"关键词:{head}", str(event.get_sender_id()))
                 self._mark_tracked(event)
         except Exception:
             pass
-
-    # 内置常见关键词兜底：插件没暴露 KeywordRoute 时也能识别
-    _BUILTIN_KEYWORDS = {
-        "抽老婆", "今日老婆", "我的老婆", "抽取历史", "分手", "离婚",
-        "查看好感度", "查询好感度", "调整好感度", "求婚", "关系图",
-        "确认转生", "转生", "签到", "每日签到", "许愿", "求签",
-        "jrlp", "wdlp", "affinity", "setaffinity",
-    }
 
     @staticmethod
     def _is_real_command(head: str, text: str) -> bool:
@@ -200,13 +191,13 @@ class QQDashPlugin(WebApiMixin, Star):
             for name in QQDashPlugin._registered_commands():
                 if head == name or text.startswith(name):
                     return True
-            # 2) 关键词白名单
-            for w in QQDashPlugin._keyword_whitelist():
-                if head == w or text.startswith(w):
-                    return True
-            # 3) 源码里的 @filter.command 指令名
+            # 2) 源码里的 @filter.command 指令名（注册表尚未填充时兜底）
             for name in QQDashPlugin._source_commands():
                 if head == name or text.startswith(name):
+                    return True
+            # 3) 仍在用 KeywordRoute 关键词路由的插件
+            for w in QQDashPlugin._keyword_whitelist():
+                if head == w or text.startswith(w):
                     return True
             return False
         except Exception:
@@ -309,16 +300,17 @@ class QQDashPlugin(WebApiMixin, Star):
 
     @staticmethod
     def _keyword_whitelist() -> set[str]:
-        """收集「无前缀关键词」白名单，用于判断消息是否为真指令。
+        """仍在用 KeywordRoute 关键词路由的插件所暴露的关键词。
 
-        三个来源：
-        1. 内置常见关键词（_BUILTIN_KEYWORDS）；
-        2. 各插件源码里 KeywordRoute(keyword="xxx") 形式；
-        3. 各插件里形如 ("抽老婆", "今日老婆", ...) 的中文命令元组
-           （如 animewifex 的 VIEW_COMMANDS / commands 表）。
+        现在绝大多数插件（含 animewifex、wifepicker）都把指令注册成了
+        AstrBot 标准指令（@filter.command），走 _registered_commands 那条路，
+        不需要再靠源码扫描去猜。
 
-        只有命中白名单才记为指令，避免语录/发言排行这类对所有消息
-        stop 的插件把普通聊天、机器人输出也算进去。
+        这里只保留一类来源：插件源码里显式的 KeywordRoute(keyword="xxx")。
+        以前还会扫「字典形式的命令表」（table = {"抽老婆": (...)}）和
+        内置关键词列表，那些是给「监听所有消息自己匹配」的旧写法用的；
+        指令改注册后源码里已经没有这张表，继续扫只会把文档、提示语里
+        成串的中文误当成指令，反而污染统计。
         """
         sig = QQDashPlugin._plugins_signature()
         cache = getattr(QQDashPlugin, "_kw_cache", None)
@@ -326,24 +318,13 @@ class QQDashPlugin(WebApiMixin, Star):
         if cache is not None and cached_sig == sig:
             return cache
 
-        words: set[str] = set(QQDashPlugin._BUILTIN_KEYWORDS)
+        words: set[str] = set()
         try:
             import re as _re
             from pathlib import Path as _P
 
             plugins_dir = _P(__file__).resolve().parent.parent
             pat_kw = _re.compile(r'keyword\s*=\s*["\']([^"\']{1,20})["\']')
-            # 只匹配「元组/列表里全是短中文串」的形式，且整段必须是命令名，
-            # 避免把文档字符串、提示语里成串的中文也当成关键词。
-            pat_tuple = _re.compile(
-                r'(?:COMMANDS|COMMAND|CMD|VIEW)[A-Z_]*\s*=\s*[\(\[]([^\)\]]{0,400})[\)\]]'
-            )
-            pat_str = _re.compile(r'"([^"\n]{1,12})"')
-            cjk = _re.compile(r"^[\u4e00-\u9fff]{2,12}$")
-            # 匹配「字典形式的命令表」：{"抽老婆": (handler, ...), "查老婆": ...}
-            # animewifex 的 _init_commands 用 table = {...} 定义指令，
-            # 不是 @filter.command，必须单独识别。
-            pat_dict_key = _re.compile(r'["\']([^"\'\n]{2,12})["\']\s*:\s*\(')
 
             for py in plugins_dir.glob("*/**/*.py"):
                 if "astrbot_plugin_qqdash" in str(py):
@@ -354,18 +335,10 @@ class QQDashPlugin(WebApiMixin, Star):
                     txt = py.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
+                if "KeywordRoute" not in txt:
+                    continue
                 for m in pat_kw.finditer(txt):
                     words.add(m.group(1))
-                for m in pat_tuple.finditer(txt):
-                    for s in pat_str.finditer(m.group(1)):
-                        cand = s.group(1)
-                        if cjk.match(cand):
-                            words.add(cand)
-                # 字典形式的命令表（如 animewifex 的 table）
-                for m in pat_dict_key.finditer(txt):
-                    cand = m.group(1)
-                    if cjk.match(cand) or re.match(r"^[a-zA-Z]{2,12}$", cand):
-                        words.add(cand)
         except Exception:
             pass
 
@@ -426,8 +399,9 @@ class QQDashPlugin(WebApiMixin, Star):
     async def on_message_after(self, event: AstrMessageEvent):
         """事后兜底：被其它插件 stop 掉、且没被前面规则识别的消息，也算一次指令调用。
 
-        这样像「抽老婆」这种无前缀关键词触发的插件（走 event_message_type +
-        自己 match 关键词，不注册 CommandFilter）也能进统计。
+        这样仍在用「监听所有消息 + 自己 match 关键词」写法的插件
+        （不注册 CommandFilter，例如部分带 KeywordRoute 的插件）也能进统计。
+        已经注册成标准指令的插件不需要走到这里，前面的钩子会先认出来。
         """
         try:
             if getattr(event, "event_kind", "message") != "message":
