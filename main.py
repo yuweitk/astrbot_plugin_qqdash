@@ -1302,8 +1302,41 @@ class QQDashPlugin(WebApiMixin, Star):
         if not content:
             await self._send_md(event, self._mention(event) + "\n❌ 用法：`qmd <markdown 内容>`\n按钮语法：`按钮[文字,数据,类型,回车,样式]`\n模板卡片：`qmd 模板:<模板ID> <key>=<value> ...`")
             return
-        for old, new in [("\\n", "\n"), ("\\t", "\t"), ("\\r", "\r"), ("\\\\", "\\")]:
-            content = content.replace(old, new)
+        # 转义还原：\n \t \r \\ 变回真实字符。
+        # 但 LaTeX 命令里大量使用反斜杠（\textcolor \rlap \raisebox \phantom \Large），
+        # 之前无条件替换会把它们拆坏：\textcolor -> TAB+"extcolor"，
+        # \rlap -> CR+"lap"，QQ 那边收到的就是残句。
+        # 这里只在反斜杠后面不是字母时才当作转义符，LaTeX 命令原样保留。
+        content = re.sub(r"\\n(?![A-Za-z])", "\n", content)
+        content = re.sub(r"\\t(?![A-Za-z])", "\t", content)
+        content = re.sub(r"\\r(?![A-Za-z])", "\r", content)
+        # 数学模式里的 \\ 是 LaTeX 换行，不能压成一个反斜杠
+        if "$" not in content:
+            content = content.replace("\\\\", "\\")
+
+        # ── 卡片模式：qmd 卡片:标题|正文[|颜色] ──
+        # QQ markdown 渲染器支持 $...$ 数学模式，颜色用 LaTeX 的 \color 实现。
+        # 这条路径不需要申请模板 ID，原生 markdown 直接可用。
+        m_card = re.match(r"^卡片[:：]\s*(.+)$", content, re.S)
+        if m_card:
+            parts = [p.strip() for p in m_card.group(1).split("|")]
+            title = parts[0] if parts else ""
+            body = parts[1] if len(parts) > 1 else ""
+            color = parts[2] if len(parts) > 2 else "#FF69B4"
+            if not color.startswith("#"):
+                color = "#" + color
+            lines = []
+            if title:
+                # 用 LaTeX 放大 + 上色，QQ 会按数学公式渲染
+                lines.append(
+                    f"$\\color{{{color}}}{{\\Large {title}}}$"
+                )
+            if body:
+                if lines:
+                    lines.append("\u200B")  # 零宽字符换行，官方文档推荐
+                lines.append(body)
+            content = "\n".join(lines)
+            logger.info(f"[QQDash] qmd 卡片: {content[:80]}")
 
         # ── 模板卡片模式：qmd 模板:<id> key=value key2=value2 ──
         # 走 QQ 开放平台后台建好的模板，呈现为居中灰底卡片（截图里那种）。
@@ -1379,13 +1412,22 @@ class QQDashPlugin(WebApiMixin, Star):
                 if row:
                     kb_rows.append(row)
             buttons = kb_rows or None
-        text = self._mention(event) + "\n" + content
-        if supports_markdown(event) and buttons:
+        # 纯 LaTeX / 纯 markdown 内容不要拼 @，否则：
+        #   1) QQ 的 $$...$$ 公式要求定界符在行首，前面有 @ 会让公式失效
+        #   2) <@openid> 混进数学模式会被当成公式内容
+        has_math = "$$" in content or re.search(r"\$[^$\n]+\$", content)
+        text = content if has_math else (self._mention(event) + "\n" + content)
+
+        # 没有按钮时也必须走 markdown 通道，不能退化成 Plain 纯文本，
+        # 否则 LaTeX / markdown 全都不渲染，用户看到的就是一堆源码。
+        if supports_markdown(event):
             try:
-                await self.md_sender.send(event, text, self._keyboard(buttons))
+                kb = self._keyboard(buttons) if buttons else None
+                logger.info(f"[QQDash] qmd 发送 markdown 长度={len(text)} 前60字符={text[:60]!r}")
+                await self.md_sender.send(event, text, kb)
                 return
             except Exception as e:
-                logger.warning(f"[QQDash] qmd 按钮发送失败: {e}")
+                logger.warning(f"[QQDash] qmd markdown 发送失败，回退纯文本: {e}")
         await event.send(MessageChain([Plain(text)]))
 
     @filter.command("q统计")
