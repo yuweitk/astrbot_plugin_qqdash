@@ -196,36 +196,22 @@ function bindRankingControls() {
 function renderUsers(users) {
   if (!users.length) { $("usage-users").textContent = "-"; return; }
   $("usage-users").innerHTML = users.slice(0, 5).map((u, i) =>
-    `<div class="usage-row"><span class="usage-name">${i + 1}. <code>${esc(u.short)}…</code></span>
+    `<div class="usage-row"><span class="usage-name">${i + 1}. <code class="ld-rank-id" title="${esc(u.user || u.short)}">${esc(u.user || u.short)}</code></span>
       <span class="usage-num">${u.count} 次 <small>${u.distinct_commands} 种功能</small></span></div>`
   ).join("");
+  bindLdCopy();
 }
 
 function renderGroups(groups) {
   if (!groups.length) { $("usage-groups").textContent = "-"; return; }
   $("usage-groups").innerHTML = groups.slice(0, 5).map((g, i) =>
-    `<div class="usage-row"><span class="usage-name">${i + 1}. <code>${esc(g.group)}…</code></span>
+    `<div class="usage-row"><span class="usage-name">${i + 1}. <code class="ld-rank-id" title="${esc(g.group)}">${esc(g.group)}</code></span>
       <span class="usage-num">${g.count} 次</span></div>`
   ).join("");
+  bindLdCopy();
 }
 
-async function runUsageAI() {
-  const box = $("usage-ai-out");
-  const btn = $("btn-usage-ai");
-  box.hidden = false;
-  box.textContent = "正在分析，请稍候…";
-  btn.disabled = true;
-  try {
-    const r = await postPlugin("usage/ai", { days: usageDays });
-    box.textContent = r.success ? (r.text || "模型没有返回内容") : ("分析失败：" + (r.error || "未知错误"));
-  } catch (e) {
-    box.textContent = "分析失败：" + e.message;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-// 统计面板的交互绑定（刷新、区间切换、AI 分析）
+// 统计面板的交互绑定（刷新、区间切换）
 function bindUsageControls() {
   const refresh = $("btn-usage-refresh");
   if (refresh && !refresh._bound) {
@@ -236,11 +222,6 @@ function bindUsageControls() {
   if (daysSel && !daysSel._bound) {
     daysSel._bound = true;
     daysSel.addEventListener("change", () => loadUsage());
-  }
-  const aiBtn = $("btn-usage-ai");
-  if (aiBtn && !aiBtn._bound) {
-    aiBtn._bound = true;
-    aiBtn.addEventListener("click", () => runUsageAI());
   }
 }
 
@@ -568,6 +549,204 @@ async function loadEvents() {
     : `<div class="empty-hint">暂无事件</div>`;
 }
 
+/* ── 本地 DAU 面板 ── */
+let _ldLoaded = false;
+
+function ldDeltaText(delta, pct) {
+  if (delta === null || delta === undefined) return "—";
+  const sign = delta >= 0 ? "+" : "";
+  const cls = delta >= 0 ? "up" : "down";
+  const arrow = delta >= 0 ? "↑" : "↓";
+  const pctTxt = (pct === null || pct === undefined) ? "" : `（${pct >= 0 ? "+" : ""}${pct}%）`;
+  return `<span class="${cls}">${arrow} ${sign}${delta}${pctTxt}</span>`;
+}
+
+function renderLdTrend(rows) {
+  const box = $("ld-trend");
+  if (!box) return;
+  if (!rows || !rows.length) { box.innerHTML = `<div class="empty-hint">暂无数据</div>`; return; }
+
+  // 拆成两张图，而不是把三个量纲硬塞进一张：
+  // 消息数动辄上百、活跃群只有个位数，同一刻度下群柱永远是一条线，
+  // 看起来像"没数据"，实际是量纲差。分成两张各自归一化才读得出来。
+  const mkChart = (cols, cls) => `<div class="ld-chart">${cols}</div>`;
+  const col = (label, bars, title) => `<div class="ld-col" title="${title}">
+      ${bars}<span class="ld-col-lbl">${esc(label)}</span>
+    </div>`;
+
+  const maxU = Math.max(...rows.map(r => Math.max(r.dau, r.groups)), 1);
+  const maxM = Math.max(...rows.map(r => r.messages), 1);
+
+  const userCols = rows.map(r => col(
+    r.date.slice(5),
+    `<div class="ld-bar" style="height:${Math.max(Math.round(r.dau / maxU * 100), 2)}%"></div>
+     <div class="ld-bar ld-groups" style="height:${Math.max(Math.round(r.groups / maxU * 100), 2)}%"></div>`,
+    `${r.date}｜用户 ${r.dau} · 群 ${r.groups}`
+  )).join("");
+
+  const msgCols = rows.map(r => col(
+    r.date.slice(5),
+    `<div class="ld-bar ld-msgs" style="height:${Math.max(Math.round(r.messages / maxM * 100), 2)}%"></div>`,
+    `${r.date}｜消息 ${r.messages}`
+  )).join("");
+
+  box.innerHTML = `
+    <div class="ld-legend">
+      <span><i class="c-user"></i>活跃用户</span>
+      <span><i class="c-group"></i>活跃群</span>
+    </div>
+    ${mkChart(userCols, "u")}
+    <div class="ld-legend" style="margin-top:10px">
+      <span><i class="c-msg"></i>消息数</span>
+    </div>
+    ${mkChart(msgCols, "m")}`;
+}
+
+function renderLdWeekday(weekday) {
+  const box = $("ld-weekday");
+  if (!box) return;
+  const names = ["一", "二", "三", "四", "五", "六", "日"];
+  const vals = names.map((_, i) => Number(weekday?.[String(i)] || 0));
+  const max = Math.max(...vals, 1);
+  const peak = Math.max(...vals);
+  // 用 ld- 前缀的独立类，不复用功能统计的 .hour-grid：
+  // 那套是为 24 小时准备的等分格子，7 个格子套上去会被拉成大片色块。
+  box.innerHTML = `<div class="ld-weekday">${names.map((n, i) => {
+    const v = vals[i];
+    const pct = Math.max(Math.round((v / max) * 100), 2);
+    const hot = v === peak && v > 0 ? " hot" : "";
+    return `<div class="ld-wd-cell${hot}" title="周${n} 日均 DAU ${v}">
+        <span class="ld-wd-val">${v || ""}</span>
+        <div class="ld-wd-bar" style="height:${pct}%"></div>
+        <span class="ld-wd-lbl">${n}</span>
+      </div>`;
+  }).join("")}</div>`;
+}
+
+function renderLdTable(rows) {
+  const box = $("ld-table");
+  if (!box) return;
+  const thead = box.querySelector("thead");
+  const tbody = box.querySelector("tbody");
+  thead.innerHTML = "<tr><th>日期</th><th>活跃用户</th><th>活跃群</th><th>消息数</th><th>人均消息</th></tr>";
+  tbody.innerHTML = (rows && rows.length)
+    ? rows.slice().reverse().map(r => `<tr>
+        <td>${esc(r.date)}</td>
+        <td>${r.dau}</td>
+        <td>${r.groups}</td>
+        <td>${r.messages}</td>
+        <td>${r.avg_per_user}</td>
+      </tr>`).join("")
+    : `<tr><td colspan="5" class="empty-hint">暂无数据</td></tr>`;
+}
+
+function renderLdRank(users, groups) {
+  // 用户和群的字段名不一样（用户是 user，群是 group），
+  // 之前统一按 short 取，群 ID 取到 undefined 被 esc() 变成空串，
+  // 结果只剩名次和次数，看起来像"群 ID 显示不出来"。
+  // 现在统一展示完整 openid，点击即可复制。
+  const ub = $("ld-topusers");
+  if (ub) {
+    ub.innerHTML = (users && users.length)
+      ? users.map((u, i) => `<div class="ld-rank-row">
+          <span class="ld-rank-no${i < 3 ? " top" + (i + 1) : ""}">${i + 1}</span>
+          <code class="ld-rank-id" title="${esc(u.user || u.short)}">${esc(u.user || u.short)}</code>
+          <span class="ld-rank-num">${u.count}<small> 条</small></span>
+          ${u.active_days !== undefined ? `<span class="ld-rank-days">${u.active_days} 天</span>` : ""}
+        </div>`).join("")
+      : `<div class="empty-hint">暂无数据</div>`;
+  }
+  const gb = $("ld-topgroups");
+  if (gb) {
+    gb.innerHTML = (groups && groups.length)
+      ? groups.map((g, i) => `<div class="ld-rank-row">
+          <span class="ld-rank-no${i < 3 ? " top" + (i + 1) : ""}">${i + 1}</span>
+          <code class="ld-rank-id" title="${esc(g.group)}">${esc(g.group)}</code>
+          <span class="ld-rank-num">${g.count}<small> 条</small></span>
+        </div>`).join("")
+      : `<div class="empty-hint">暂无数据</div>`;
+  }
+  bindLdCopy();
+}
+
+// 点 ID 复制到剪贴板：32 位 openid 手抄不现实
+function bindLdCopy() {
+  document.querySelectorAll(".ld-rank-id").forEach(el => {
+    if (el._bound) return;
+    el._bound = true;
+    el.style.cursor = "pointer";
+    el.addEventListener("click", async () => {
+      const text = el.textContent.trim();
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("已复制：" + text.slice(0, 12) + "…");
+      } catch (e) {
+        toast("复制失败，请手动选中");
+      }
+    });
+  });
+}
+
+async function loadLocalDau(force) {
+  if (_ldLoaded && !force) return;
+  const daysEl = $("ld-days");
+  const days = parseInt((daysEl && daysEl.value) || "7", 10) || 7;
+  const r = await getPlugin("local-dau/stats", { days });
+  if (!r || !r.success) {
+    const msg = r?.error || r?.message || "加载失败";
+    ["ld-trend", "ld-weekday", "ld-topusers", "ld-topgroups"].forEach(k => {
+      const el = $(k); if (el) el.innerHTML = `<div class="empty-hint">${esc(msg)}</div>`;
+    });
+    return;
+  }
+  const kpi = r.kpi || {};
+  $("ld-today").textContent = kpi.today_dau ?? "—";
+  $("ld-avg").textContent = kpi.avg_dau ?? "—";
+  $("ld-msg").textContent = kpi.avg_messages ?? "—";
+  $("ld-users").textContent = kpi.unique_users ?? "—";
+  $("ld-groups").textContent = kpi.unique_groups ?? "—";
+  $("ld-delta").innerHTML = ldDeltaText(kpi.delta, kpi.delta_pct);
+
+  const note = $("ld-note");
+  if (note) {
+    const parts = [];
+    if (kpi.peak_date) parts.push(`峰值 <b>${esc(kpi.peak_date)}</b>（${kpi.peak_dau} 人）`);
+    parts.push(`区间累计消息 <b>${kpi.total_messages ?? 0}</b> 条`);
+    parts.push(`有效统计 <b>${kpi.active_days ?? 0}</b> / ${days} 天`);
+    note.innerHTML = parts.join("　·　");
+  }
+
+  renderLdTrend(r.rows || []);
+  renderLdWeekday(r.weekday || {});
+  renderLdTable(r.rows || []);
+  renderLdRank(r.top_users || [], r.top_groups || []);
+
+  const foot = $("ld-foot");
+  if (foot) {
+    const cov = r.coverage || {};
+    foot.innerHTML =
+      `数据范围：${esc(cov.first_date || "—")} ~ ${esc(cov.last_date || "—")}，` +
+      `本地已存 ${cov.stored_days ?? 0} 天，保留上限 ${cov.retention_days ?? 90} 天。` +
+      `<br>口径说明：按消息事件去重计数，包含被其它插件 stop_event 拦截的消息，` +
+      `因此与「后台报表 DAU」（QQ 开放平台口径）和「功能统计」（仅指令/按钮调用）不同，三者不可直接相加。` +
+      `<br>用户与群均显示完整 openid（32 位），点击即可复制。仅在 WebUI 本机查看，不会写入聊天消息或日志。`;
+  }
+  _ldLoaded = true;
+}
+
+function bindLocalDauControls() {
+  const refresh = $("btn-ld-refresh");
+  if (refresh && !refresh._bound) {
+    refresh._bound = true;
+    refresh.addEventListener("click", () => loadLocalDau(true));
+  }
+  const sel = $("ld-days");
+  if (sel && !sel._bound) {
+    sel._bound = true;
+    sel.addEventListener("change", () => loadLocalDau(true));
+  }
+}
+
 function bindOverviewTabs() {
   const pairs = [
     ["btn-ov-refresh", loadOverview],
@@ -589,6 +768,7 @@ function bindOverviewTabs() {
       else if (p === "p-noti") loadNotifications();
       else if (p === "p-white") loadWhitelist();
       else if (p === "p-events") loadEvents();
+      else if (p === "p-localdau") loadLocalDau();
     });
   });
 }
@@ -605,3 +785,4 @@ $("btn-send-md").addEventListener("click", async () => {
 
 await loadUsage();
 bindUsageControls();
+bindLocalDauControls();

@@ -157,7 +157,15 @@ class QQDashPlugin(WebApiMixin, Star):
                     module = commands.get(name, "")
                     if "astrbot_plugin_qqdash" in module:
                         return
-                    store.track_command(name, str(event.get_sender_id()))
+                    # 这里必须把 group_id / channel 一起带上。
+                    # 早先只传了 sender_id，导致 usage.json 里从来没有 groups 字段，
+                    # 「活跃群 Top」永远是空的——不是没数据，是压根没采。
+                    store.track_command(
+                        name,
+                        str(event.get_sender_id()),
+                        group_id=self._group_id(event),
+                        channel=self._channel(event),
+                    )
                     self._mark_tracked(event)
                     return
             # 兜底：只统计带前缀（/ ! 等）且确实对应本机器人指令的消息。
@@ -167,7 +175,12 @@ class QQDashPlugin(WebApiMixin, Star):
                 return
             head = re.split(r"\s+", text)[0][:12]
             if QQDashPlugin._is_real_command(head, text):
-                store.track_command(f"其它:{head}", str(event.get_sender_id()))
+                store.track_command(
+                    f"其它:{head}",
+                    str(event.get_sender_id()),
+                    group_id=self._group_id(event),
+                    channel=self._channel(event),
+                )
                 self._mark_tracked(event)
         except Exception:
             pass
@@ -1291,8 +1304,7 @@ class QQDashPlugin(WebApiMixin, Star):
             event,
             "\n".join(lines),
             [
-                [self._btn("🤖 AI 分析", "qdash_usage_ai", 1),
-                 self._btn("📊 30天", "qdash_usage30", 1)],
+                [self._btn("📊 30天", "qdash_usage30", 1)],
                 [self._btn("🔄 刷新", "qdash_usage", 2),
                  self._btn("后台DAU", "qdash_dau", 2)],
             ],
@@ -1399,89 +1411,8 @@ class QQDashPlugin(WebApiMixin, Star):
             event,
             "\n".join(lines),
             [
-                [self._btn("🤖 AI 分析", "qdash_usage_ai", 1),
-                 self._btn("📈 7天", "qdash_usage", 1)],
+                [self._btn("📈 7天", "qdash_usage", 1)],
             ],
-        )
-
-    async def cmd_usage_ai(self, event: AstrMessageEvent):
-        """AI 分析使用行为"""
-        self._track(event, "AI分析")
-        stats = store.usage_stats(7, self._registered_command_list())
-        if not stats.get("ranking"):
-            await self._send_md(event, self._mention(event) + "\n📈 暂无数据可分析")
-            return
-        await self._send_md(
-            event,
-            self._mention(event) + "\n🤖 正在分析使用行为，请稍候…",
-        )
-        prompt = self._build_usage_prompt(stats)
-        text = ""
-        try:
-            ctx = getattr(self, "context", None)
-            if ctx is None:
-                raise RuntimeError("插件上下文未初始化，无法调用模型")
-            umo = str(getattr(event, "unified_msg_origin", "") or "")
-            provider_id = await ctx.get_current_chat_provider_id(umo)
-            resp = await ctx.llm_generate(
-                chat_provider_id=provider_id,
-                prompt=prompt,
-                system_prompt="你是数据分析助手，输出简洁直接的中文分析，不要客套话。",
-            )
-            text = getattr(resp, "completion_text", "") or str(resp)
-        except Exception as exc:
-            logger.warning(f"[QQDash] AI 分析失败：{exc}")
-            text = f"⚠️ 分析失败：{exc}"
-
-        text = (text or "").strip() or "模型没有返回内容"
-        await self._send_md(
-            event,
-            self._mention(event) + "\n🤖 **使用行为分析**\n\n" + text.strip(),
-            [[self._btn("🔄 重新分析", "qdash_usage_ai", 1),
-              self._btn("📈 看统计", "qdash_usage", 1)]],
-        )
-
-    @staticmethod
-    def _build_usage_prompt(stats: dict[str, Any]) -> str:
-        """把统计结果整理成给 AI 的结构化输入"""
-        import json as _json
-        # 只挑分析需要的字段，丢弃冗长明细，控制 token
-        compact = {
-            "days": stats.get("days"),
-            "total": stats.get("total"),
-            "total_users": stats.get("total_users"),
-            "repeat_users": stats.get("repeat_users"),
-            "peak_hour": stats.get("peak_hour"),
-            "peak_weekday": stats.get("peak_weekday"),
-            "channels": stats.get("channels"),
-            "trend": [t["count"] for t in (stats.get("trend") or [])],
-            "hourly": {k: v for k, v in (stats.get("hourly") or {}).items() if v},
-            "weekday": {k: v for k, v in (stats.get("weekday") or {}).items() if v},
-            "ranking": [
-                {
-                    "cmd": r["command"],
-                    "total": r["total"],
-                    "users": r["users"],
-                    "recent": r.get("recent", 0),
-                }
-                for r in (stats.get("ranking") or [])[:12]
-            ],
-            "active_users": [
-                {"id": u["short"], "n": u["count"], "cmds": u["distinct_commands"]}
-                for u in (stats.get("active_users") or [])[:8]
-            ],
-            "top_groups": (stats.get("top_groups") or [])[:5],
-        }
-        payload = _json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
-        return (
-            "你是数据分析助手。下面是 QQ 机器人近 7 天的功能使用统计（JSON）。\n"
-            "请分析用户的使用行为模式，输出简洁的中文报告，包含：\n"
-            "1. 整体活跃度（结合趋势、峰值时段、星期分布）\n"
-            "2. 热门功能与冷门功能，以及可能的冷门原因\n"
-            "3. 用户行为特征（重度用户 vs 尝鲜用户、复访率说明什么）\n"
-            "4. 3-5 条可执行的优化建议\n"
-            "要求：直接给结论，不要复述原始数字；每条建议要具体可落地。\n\n"
-            f"数据：\n{payload}"
         )
 
     # ── 消息监听：本地 DAU 计数 ──
@@ -1515,7 +1446,12 @@ class QQDashPlugin(WebApiMixin, Star):
         if not action or action.startswith("qdash_"):
             return
         try:
-            store.track_command(f"按钮:{action}", str(event.get_sender_id()))
+            store.track_command(
+                f"按钮:{action}",
+                str(event.get_sender_id()),
+                group_id=self._group_id(event),
+                channel=self._channel(event),
+            )
         except Exception:
             pass
 
@@ -1609,9 +1545,6 @@ class QQDashPlugin(WebApiMixin, Star):
         admin_only = {"qdash_logout", "qdash_switch_dev_tip", "qdash_switch_bot_tip"}
         if action in admin_only and not event.is_admin():
             await self._send_md(event, self._mention(event) + "\n❌ 这个操作只有主人能点，查询按钮可以用")
-            return
-        if action == "qdash_usage_ai":
-            await self.cmd_usage_ai(event)
             return
         if action == "qdash_usage30":
             await self.cmd_usage30(event)

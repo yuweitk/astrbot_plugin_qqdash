@@ -69,6 +69,11 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
   color: #2b3038;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* 排行榜里的 openid 需要完整显示，覆盖上面的省略号规则 */
+.usage-name .ld-rank-id {
+  flex: 1 1 auto;
+  overflow: visible; text-overflow: clip; white-space: normal;
+}
 .usage-rank {
   flex: 0 0 22px;
   height: 22px; line-height: 22px;
@@ -218,17 +223,6 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
 }
 @media (max-width: 640px) {
   .two-col { grid-template-columns: 1fr; }
-}
-
-.ai-out {
-  margin-top: 14px;
-  padding: 14px;
-  border-radius: 8px;
-  background: rgba(76, 154, 255, 0.08);
-  border-left: 3px solid #4c9aff;
-  white-space: pre-wrap;
-  line-height: 1.65;
-  font-size: 13px;
 }
 
 /* ── 广播 Markdown 编辑器 ── */
@@ -559,4 +553,173 @@ footer { text-align: center; color: #aab; font-size: 12px; margin-top: 30px; }
   .login-bar { width: 100%; margin-top: 8px; }
   .login-bar button { flex: 1 1 auto; }
   .qr-frame { width: 190px; height: 190px; }
+}
+
+/* ── 本地 DAU 面板 ── */
+/* 注意：这里刻意不复用 .bar-wrap / .bar-col。
+   旧「功能统计」趋势图那套类名是 flex-direction: column 的纵向布局，
+   复用会让三根柱子叠成一列并被挤到右侧。本面板用自己的前缀 ld-。 */
+.ld-note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #8a9099;
+  margin: 0 0 4px;
+}
+.ld-note b { color: #1e6feb; }
+.ld-note .up { color: #16a34a; }
+.ld-note .down { color: #dc2626; }
+.ld-dim { font-weight: 400; opacity: 0.7; }
+.ld-foot {
+  font-size: 11px;
+  color: #a3a9b3;
+  margin: 16px 0 0;
+  line-height: 1.7;
+  border-top: 1px solid #f0f2f5;
+  padding-top: 10px;
+}
+
+/* 图例 */
+.ld-legend {
+  display: flex;
+  gap: 14px;
+  font-size: 11px;
+  color: #8a9099;
+  margin: 0 0 6px;
+  flex-wrap: wrap;
+}
+.ld-legend i {
+  display: inline-block;
+  width: 9px; height: 9px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.ld-legend .c-user { background: #4c9aff; }
+.ld-legend .c-group { background: #52c41a; }
+.ld-legend .c-msg { background: #ffc53d; }
+
+/* 趋势图：外层给固定高度，柱子用 % 高度才有参照 */
+.ld-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 110px;
+  padding: 4px 2px 18px;
+  box-sizing: border-box;
+  overflow-x: auto;
+}
+.ld-col {
+  flex: 1 0 28px;
+  min-width: 28px;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  position: relative;
+}
+.ld-bar {
+  width: 7px;
+  max-width: 7px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #6aa9ff, #2b6cd4);
+  transition: height .25s ease;
+}
+.ld-bar.ld-groups { background: linear-gradient(180deg, #73d13d, #389e0d); }
+.ld-bar.ld-msgs { background: linear-gradient(180deg, #ffd666, #d48806); }
+.ld-col-lbl {
+  position: absolute;
+  bottom: -16px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9px;
+  color: #9aa1ab;
+  white-space: nowrap;
+}
+
+/* 排行行 */
+.ld-rank-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  font-size: 13px;
+  border-radius: 8px;
+  min-width: 0;
+}
+.ld-rank-row:hover { background: #f6f8fb; }
+.ld-rank-row + .ld-rank-row { border-top: 1px solid #f2f4f7; }
+.ld-rank-no {
+  flex: 0 0 22px; height: 22px; line-height: 22px;
+  text-align: center; border-radius: 6px;
+  background: #eef1f5; color: #7a828d;
+  font-size: 12px; font-weight: 600;
+}
+.ld-rank-no.top1 { background: #ffd666; color: #7a4a00; }
+.ld-rank-no.top2 { background: #dfe4ea; color: #4a5460; }
+.ld-rank-no.top3 { background: #f0d2b0; color: #6b4420; }
+.ld-rank-id {
+  flex: 1 1 auto; min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px; color: #2b3038;
+  /* 32 位 openid 必须完整可见：允许在任意字符间断行，不再用省略号 */
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  white-space: normal;
+  line-height: 1.4;
+  user-select: all;
+}
+.ld-rank-id:hover { color: #1e6feb; text-decoration: underline dotted; }
+.ld-rank-num {
+  flex: 0 0 auto;
+  color: #2b3038; font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ld-rank-num small { color: #9aa1ab; font-weight: 400; }
+.ld-rank-days {
+  flex: 0 0 auto;
+  font-size: 11px; color: #9aa1ab;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 星期分布：7 个独立格子，柱宽固定，避免被拉伸成色块 */
+.ld-weekday {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  height: 100px;
+  padding: 4px 0 0;
+}
+.ld-wd-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  position: relative;
+  padding-bottom: 16px;
+  box-sizing: border-box;
+}
+.ld-wd-val {
+  font-size: 10px;
+  color: #9aa1ab;
+  margin-bottom: 2px;
+  font-variant-numeric: tabular-nums;
+  min-height: 12px;
+}
+.ld-wd-bar {
+  width: 60%;
+  max-width: 34px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #8fc0ff, #4c9aff);
+  transition: height .25s ease;
+}
+.ld-wd-cell.hot .ld-wd-bar { background: linear-gradient(180deg, #ffc069, #ff9f43); }
+.ld-wd-lbl {
+  position: absolute;
+  bottom: 0;
+  font-size: 10px;
+  color: #9aa1ab;
 }

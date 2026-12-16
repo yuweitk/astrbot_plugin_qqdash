@@ -419,6 +419,149 @@ def local_dau(days: int = 7) -> list[dict[str, Any]]:
     return result
 
 
+def local_dau_stats(days: int = 7) -> dict[str, Any]:
+    """本地 DAU 的完整画像，供 WebUI 面板展示。
+
+    与 local_dau() 的区别：那个只返回逐日三列，是给指令用的；
+    这个额外算好 KPI、星期分布、用户/群排行与环比，前端直接画即可，
+    避免把聚合逻辑塞进浏览器。
+
+    返回：
+      days         统计区间
+      rows         逐日明细 date/dau/groups/messages/avg_per_user
+      kpi          汇总指标
+      weekday      星期分布（0=周一，取该星期几的日均 DAU）
+      top_users    区间活跃用户 Top（ID 脱敏）
+      top_groups   区间活跃群 Top（ID 脱敏）
+      coverage     数据覆盖情况
+    """
+    db = _load(DAU_FILE, {})
+    try:
+        days = max(1, min(90, int(days or 7)))
+    except (TypeError, ValueError):
+        days = 7
+
+    now = datetime.now()
+    date_keys = [
+        (now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)
+    ]
+
+    rows: list[dict[str, Any]] = []
+    user_total: dict[str, int] = {}
+    user_days: dict[str, int] = {}
+    group_total: dict[str, int] = {}
+
+    for d in date_keys:
+        day = db.get(d) or {}
+        users = day.get("users") or {}
+        groups = day.get("groups") or {}
+        try:
+            msgs = int(day.get("messages") or 0)
+        except (TypeError, ValueError):
+            msgs = 0
+        rows.append({
+            "date": d,
+            "dau": len(users),
+            "groups": len(groups),
+            "messages": msgs,
+            "avg_per_user": round(msgs / len(users), 1) if users else 0,
+        })
+        for uid, c in users.items():
+            try:
+                user_total[uid] = user_total.get(uid, 0) + int(c or 0)
+            except (TypeError, ValueError):
+                continue
+            user_days[uid] = user_days.get(uid, 0) + 1
+        for gid, c in groups.items():
+            try:
+                group_total[gid] = group_total.get(gid, 0) + int(c or 0)
+            except (TypeError, ValueError):
+                continue
+
+    # 只统计「真的有记录」的日子，否则区间内空白天会把均值拉低
+    active = [r for r in rows if r["messages"] > 0 or r["dau"] > 0]
+    n_active = len(active)
+
+    def _avg(field: str) -> float:
+        return round(sum(r[field] for r in active) / n_active, 1) if n_active else 0.0
+
+    peak = max(active, key=lambda r: r["dau"]) if active else None
+    today_row = rows[-1] if rows else {"date": "", "dau": 0, "groups": 0, "messages": 0}
+
+    # 环比：紧邻的前一个等长区间，只在两个区间都有数据时才有意义
+    prev_keys = [
+        (now - timedelta(days=days + i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)
+    ]
+    prev_dau = [
+        len((db.get(d) or {}).get("users") or {}) for d in prev_keys
+    ]
+    prev_active = [v for v in prev_dau if v > 0]
+    prev_avg = round(sum(prev_active) / len(prev_active), 1) if prev_active else 0.0
+    cur_avg = _avg("dau")
+    delta = round(cur_avg - prev_avg, 1) if prev_avg else None
+    delta_pct = round((cur_avg - prev_avg) / prev_avg * 100, 1) if prev_avg else None
+
+    # 星期分布用「该星期几的平均 DAU」，否则样本天数不同没法比
+    wd_sum = {i: 0 for i in range(7)}
+    wd_cnt = {i: 0 for i in range(7)}
+    for r in active:
+        try:
+            w = datetime.strptime(r["date"], "%Y-%m-%d").weekday()
+        except ValueError:
+            continue
+        wd_sum[w] += r["dau"]
+        wd_cnt[w] += 1
+    weekday = {
+        str(i): (round(wd_sum[i] / wd_cnt[i], 1) if wd_cnt[i] else 0)
+        for i in range(7)
+    }
+
+    all_dates = sorted(db)
+
+    return {
+        "days": days,
+        "rows": rows,
+        "kpi": {
+            "today_dau": today_row["dau"],
+            "today_messages": today_row["messages"],
+            "today_groups": today_row["groups"],
+            "avg_dau": cur_avg,
+            "avg_messages": _avg("messages"),
+            "total_messages": sum(r["messages"] for r in rows),
+            "unique_users": len(user_total),
+            "unique_groups": len(group_total),
+            "active_days": n_active,
+            "peak_date": peak["date"] if peak else "",
+            "peak_dau": peak["dau"] if peak else 0,
+            "prev_avg_dau": prev_avg,
+            "delta": delta,
+            "delta_pct": delta_pct,
+        },
+        "weekday": weekday,
+        "top_users": [
+            {
+                # 完整 openid：WebUI 只在本机管理员会话里展示，
+                # 不走聊天消息，也不写日志。short 保留给需要紧凑显示的场景。
+                "user": uid,
+                "short": uid[:8],
+                "count": c,
+                "active_days": user_days.get(uid, 0),
+            }
+            for uid, c in sorted(user_total.items(), key=lambda x: -x[1])[:10]
+        ],
+        "top_groups": [
+            {"group": gid, "count": c}
+            for gid, c in sorted(group_total.items(), key=lambda x: -x[1])[:10]
+        ],
+        "coverage": {
+            "first_date": all_dates[0] if all_dates else "",
+            "last_date": all_dates[-1] if all_dates else "",
+            "stored_days": len(all_dates),
+            "retention_days": 90,
+        },
+    }
+
+
 # ── 指令 / 功能使用统计 ──
 # 结构: {"q数据": {"total": n, "days": {"2026-12-07": n}, "users": {uid: n}}}
 
@@ -531,7 +674,7 @@ def _all_registered_commands() -> list[str]:
 
 
 def usage_stats(days: int = 7, known_commands: list[str] | None = None) -> dict[str, Any]:
-    """返回丰富的使用统计，供展示与 AI 分析使用。
+    """返回丰富的使用统计，供 WebUI 面板与群内指令展示。
 
     返回字段：
       total        累计调用次数
@@ -642,7 +785,7 @@ def usage_stats(days: int = 7, known_commands: list[str] | None = None) -> dict[
         for gid, c in (v.get("groups") or {}).items():
             group_total[gid] = group_total.get(gid, 0) + c
     top_groups = [
-        {"group": gid[:10], "count": c}
+        {"group": gid, "count": c}
         for gid, c in sorted(group_total.items(), key=lambda x: x[1], reverse=True)[:10]
     ]
 

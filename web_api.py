@@ -126,8 +126,8 @@ class WebApiMixin:
             ("bind-bot", "选用机器人", self.api_bind_bot, ["POST"]),
             ("backend-dau", "后台报表DAU", self.api_backend_dau, ["GET"]),
             ("local-dau", "本地统计DAU", self.api_local_dau, ["GET"]),
+            ("local-dau/stats", "本地DAU画像（KPI/排行/星期分布）", self.api_local_dau_stats, ["GET"]),
             ("usage", "功能使用统计", self.api_usage, ["GET"]),
-            ("usage/ai", "AI 分析使用行为", self.api_usage_ai, ["POST"]),
             ("logout", "清除登录", self.api_logout, ["POST"]),
             ("accounts", "账号列表", self.api_accounts, ["GET"]),
             ("accounts/switch", "切换账号", self.api_switch_account, ["POST"]),
@@ -665,6 +665,27 @@ class WebApiMixin:
         return jsonify({"success": True, "source": "本插件本地消息事件统计", "data": store.local_dau(days)})
 
     @staticmethod
+    async def api_local_dau_stats():
+        """本地 DAU 画像：KPI / 逐日 / 星期分布 / 排行。
+
+        与 /local-dau 并存而不是替换：老的逐日接口已被指令和旧前端引用，
+        改它的返回结构会让 `q本地dau` 直接挂掉。
+        """
+        try:
+            days = max(1, min(90, int(request.args.get("days", 7))))
+        except (TypeError, ValueError):
+            days = 7
+        try:
+            payload = store.local_dau_stats(days)
+        except Exception as exc:  # 数据文件损坏时不能让整个面板白屏
+            return jsonify({"success": False, "error": f"统计读取失败：{exc}"})
+        return jsonify({
+            "success": True,
+            "source": "本插件本地消息事件统计",
+            **payload,
+        })
+
+    @staticmethod
     async def api_usage():
         try:
             days = max(1, min(90, int(request.args.get("days", 7))))
@@ -673,63 +694,3 @@ class WebApiMixin:
         # 注意：这里是 staticmethod，没有 self，指令表由 store 自行从注册表取；
         # 取不到时退化为「只显示有记录的指令」，不会让整个接口报错。
         return jsonify({"success": True, "source": "本插件指令/按钮调用计数", "data": store.usage_stats(days)})
-
-    async def api_usage_ai(self):
-        """把统计结果交给当前对话模型，返回行为分析文本"""
-        import json as _json
-        try:
-            body = await request.json() if request.is_json else {}
-        except Exception:
-            body = {}
-        try:
-            days = max(1, min(90, int((body or {}).get("days", 7))))
-        except (TypeError, ValueError):
-            days = 7
-
-        stats = store.usage_stats(days, self._registered_command_list())
-        if not stats.get("ranking"):
-            return jsonify({"success": False, "error": "暂无数据可分析"})
-
-        compact = {
-            "days": days,
-            "total": stats.get("total"),
-            "total_users": stats.get("total_users"),
-            "repeat_users": stats.get("repeat_users"),
-            "peak_hour": stats.get("peak_hour"),
-            "peak_weekday": stats.get("peak_weekday"),
-            "channels": stats.get("channels"),
-            "trend": [t["count"] for t in (stats.get("trend") or [])],
-            "hourly": {k: v for k, v in (stats.get("hourly") or {}).items() if v},
-            "weekday": {k: v for k, v in (stats.get("weekday") or {}).items() if v},
-            "ranking": [
-                {"cmd": r["command"], "total": r["total"], "users": r["users"]}
-                for r in (stats.get("ranking") or [])[:12]
-            ],
-            "active_users": [
-                {"id": u["short"], "n": u["count"], "cmds": u["distinct_commands"]}
-                for u in (stats.get("active_users") or [])[:8]
-            ],
-        }
-        prompt = (
-            "你是数据分析助手。下面是 QQ 机器人最近的用户使用统计（JSON）。\n"
-            "请分析用户的使用行为模式，用简洁中文输出：\n"
-            "1. 整体活跃度（结合趋势、峰值时段、星期分布）\n"
-            "2. 热门与冷门功能，以及冷门可能的原因\n"
-            "3. 用户行为特征（重度用户 vs 尝鲜用户、复访率说明什么）\n"
-            "4. 3-5 条可执行的优化建议\n"
-            "要求：直接给结论，不要复述原始数字，建议要具体可落地。\n\n"
-            f"数据：\n{_json.dumps(compact, ensure_ascii=False, separators=(',', ':'))}"
-        )
-        try:
-            provider_id = await self.context.get_current_chat_provider_id(
-                body.get("umo") if isinstance(body, dict) else None
-            )
-            resp = await self.context.llm_generate(
-                chat_provider_id=provider_id,
-                prompt=prompt,
-                system_prompt="你是数据分析助手，输出简洁直接的中文分析，不要客套话。",
-            )
-            text = (getattr(resp, "completion_text", "") or "").strip()
-            return jsonify({"success": True, "text": text or "模型没有返回内容"})
-        except Exception as exc:
-            return jsonify({"success": False, "error": str(exc)[:300]})
